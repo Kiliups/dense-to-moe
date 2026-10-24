@@ -1,0 +1,3 @@
+model = "Qwen/Qwen3.8-27B"
+percentage = 10
+log_activations = true
