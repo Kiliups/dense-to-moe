@@ -6,7 +6,10 @@ from pathlib import Path
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run the model benchmark suite.")
     parser.add_argument(
-        "--config", type=Path, default=Path("config.toml"), help="TOML configuration file"
+        "--config",
+        type=Path,
+        default=Path("config.toml"),
+        help="TOML configuration file",
     )
     args = parser.parse_args(argv)
     try:
