@@ -10,6 +10,7 @@ dependencies = [
     "inspect-ai>=0.3.283",
     "inspect-evals[gdpval,scicode]>=0.26.0",
     "inspect-harbor>=1.0.0",
+    "rich",
     # 2.14 is the last PyTorch release with Volta (V100) wheels
     "torch==2.14.0",
     "torchvision",
