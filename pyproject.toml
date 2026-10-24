@@ -1,0 +1,6 @@
+[project]
+name = "python-project"
+version = "0.1.0"
+description = "Pipeline for converting dense LLMs to MOEs"
+requires-python = ">=3.13"
+dependencies = []
