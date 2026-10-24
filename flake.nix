@@ -16,6 +16,7 @@
         ];
 
         env = {
+          LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [ pkgs.stdenv.cc.cc.lib ];
           UV_PYTHON = "${python}/bin/python";
           UV_PYTHON_DOWNLOADS = "never";
         };

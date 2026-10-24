@@ -3,4 +3,25 @@ name = "python-project"
 version = "0.1.0"
 description = "Pipeline for converting dense LLMs to MOEs"
 requires-python = ">=3.13"
-dependencies = []
+dependencies = [
+    "accelerate",
+    "bitsandbytes",
+    "gdp-pdf",
+    "inspect-ai>=0.3.283",
+    "inspect-evals[gdpval,scicode]>=0.26.0",
+    "inspect-harbor>=1.0.0",
+    # 2.14 is the last PyTorch release with Volta (V100) wheels
+    "torch==2.14.0",
+    "torchvision",
+    "transformers[serving,vision]",
+]
+
+[tool.uv.sources]
+gdp-pdf = { git = "https://github.com/surge-ai/gdp-pdf" }
+torch = { index = "pytorch-cu126" }
+torchvision = { index = "pytorch-cu126" }
+
+[[tool.uv.index]]
+name = "pytorch-cu126"
+url = "https://download.pytorch.org/whl/cu126"
+explicit = true
