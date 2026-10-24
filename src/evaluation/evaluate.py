@@ -1,5 +1,6 @@
 from enum import Enum
 from math import ceil
+from time import perf_counter
 
 from gdp_pdf.task import gdp_pdf
 from inspect_ai import eval, task_with
@@ -11,6 +12,8 @@ from inspect_evals.gdpval import gdpval
 from inspect_evals.hle import hle
 from inspect_evals.scicode import scicode
 from inspect_harbor import terminal_bench_2_1
+
+from src.ui import show_benchmark, show_benchmark_result, show_summary
 
 
 class Benchmark(Enum):
@@ -26,8 +29,21 @@ def run_benchmark_suite(
 ) -> None:
     if benchmarks is None:
         benchmarks = list(Benchmark)
-    for benchmark in benchmarks:
-        run_eval(benchmark, percentage, model)
+
+    durations: list[tuple[str, float]] = []
+    for position, benchmark in enumerate(benchmarks, start=1):
+        show_benchmark(benchmark.value, position, len(benchmarks))
+        started = perf_counter()
+        try:
+            run_eval(benchmark, percentage, model)
+        except Exception as error:
+            show_benchmark_result(benchmark.value, perf_counter() - started, error)
+            raise
+        elapsed = perf_counter() - started
+        durations.append((benchmark.value, elapsed))
+        show_benchmark_result(benchmark.value, elapsed)
+
+    show_summary(durations)
 
 
 def run_eval(benchmark: Benchmark, percentage: int, model: str) -> list[EvalLog]:
