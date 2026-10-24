@@ -1,0 +1,29 @@
+services:
+  pipeline:
+    build: .
+    image: dense-to-moe:latest
+    container_name: dense-to-moe
+    init: true
+    tty: true
+    # Equivalent to --runtime=nvidia --gpus all
+    runtime: nvidia
+    environment:
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+    # If no nvidia runtime is registered, use this instead:
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+    volumes:
+      - ./config.toml:/app/config.toml:ro
+      - ./logs:/app/logs
+      - ./data:/app/data
+      - ./data/gdpval:/app/.venv/lib/python3.13/site-packages/inspect_evals/gdpval/gdpval_hf_upload
+      - ./.cache/huggingface:/root/.cache/huggingface
+      - ./.cache/inspect_evals:/root/.cache/inspect_evals
+      - ./.cache/gdp_pdf:/app/.venv/lib/python3.13/pdf_cache
+      - /var/run/docker.sock:/var/run/docker.sock
