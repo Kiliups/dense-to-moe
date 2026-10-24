@@ -1,5 +1,7 @@
+from datetime import UTC, datetime
 from enum import Enum
 from math import ceil
+from pathlib import Path
 from time import perf_counter
 
 from gdp_pdf.task import gdp_pdf
@@ -13,7 +15,8 @@ from inspect_evals.hle import hle
 from inspect_evals.scicode import scicode
 from inspect_harbor import terminal_bench_2_1
 
-from src.ui import show_benchmark, show_benchmark_result, show_summary
+from src.report import BenchmarkRun, create_run_dir, write_report
+from src.ui import show_benchmark, show_benchmark_result
 
 
 class Benchmark(Enum):
@@ -30,23 +33,35 @@ def run_benchmark_suite(
     if benchmarks is None:
         benchmarks = list(Benchmark)
 
-    durations: list[tuple[str, float]] = []
+    started_at = datetime.now(UTC)
+    run_dir = create_run_dir(started_at)
+    results: list[BenchmarkRun] = []
     for position, benchmark in enumerate(benchmarks, start=1):
         show_benchmark(benchmark.value, position, len(benchmarks))
         started = perf_counter()
         try:
-            run_eval(benchmark, percentage, model)
+            run_eval(benchmark, percentage, model, log_dir=run_dir)
         except Exception as error:
-            show_benchmark_result(benchmark.value, perf_counter() - started, error)
+            elapsed = perf_counter() - started
+            results.append(
+                BenchmarkRun(
+                    name=benchmark.value,
+                    duration=elapsed,
+                    error=f"{type(error).__name__}: {error}",
+                )
+            )
+            show_benchmark_result(benchmark.value, elapsed, error)
+            write_report(run_dir, started_at, model, percentage, results)
             raise
         elapsed = perf_counter() - started
-        durations.append((benchmark.value, elapsed))
+        results.append(BenchmarkRun(name=benchmark.value, duration=elapsed))
         show_benchmark_result(benchmark.value, elapsed)
+    write_report(run_dir, started_at, model, percentage, results)
 
-    show_summary(durations)
 
-
-def run_eval(benchmark: Benchmark, percentage: int, model: str) -> list[EvalLog]:
+def run_eval(
+    benchmark: Benchmark, percentage: int, model: str, log_dir: Path
+) -> list[EvalLog]:
     match benchmark:
         case Benchmark.GDPVAl:
             task = gdpval()
@@ -55,8 +70,10 @@ def run_eval(benchmark: Benchmark, percentage: int, model: str) -> list[EvalLog]
         case Benchmark.SCICODE:
             task = scicode()
         case Benchmark.GDPPDF:
+            # TODO: GDP.pdf and HLE self-judge. Switch to an external judge
+            # such as GPT 6 Luna. 
             task = task_with(
-                gdp_pdf(),
+                gdp_pdf(judge_model=f"openai/{model}"),
                 name="gdp_pdf_tool_enabled",
                 solver=react(tools=[bash(), python()]),
                 sandbox="docker",
@@ -72,14 +89,20 @@ def run_eval(benchmark: Benchmark, percentage: int, model: str) -> list[EvalLog]
                         if isinstance(content, ContentDocument):
                             sample.files = {"document.pdf": content.document}
         case Benchmark.HLE:
-            task = hle()
+            task = task_with(
+                hle(),
+                model_roles={
+                    "grader": f"openai/{model}",
+                    "grader_2": f"openai/{model}",
+                },
+            )
 
     logs = eval(
         task,
         model=f"openai/{model}",
         limit=ceil(len(task.dataset) * percentage / 100),
         max_samples=1,
-        log_dir=f"./logs/{benchmark.value}",
+        log_dir=str(log_dir / benchmark.value),
     )
     if not logs or any(log.status != "success" for log in logs):
         raise RuntimeError(

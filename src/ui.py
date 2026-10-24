@@ -1,4 +1,5 @@
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 console = Console()
@@ -32,10 +33,20 @@ def show_benchmark_result(
         console.print(f"[bold red]✗[/] {name} failed:", error)
 
 
-def show_summary(durations: list[tuple[str, float]]) -> None:
+def show_summary(
+    rows: list[tuple[str, bool, float, str]], failures: dict[str, list[str]]
+) -> None:
     table = Table(title="Benchmark summary", title_justify="left")
     table.add_column("Benchmark", style="cyan")
+    table.add_column("Status")
     table.add_column("Duration", justify="right")
-    for name, elapsed in durations:
-        table.add_row(name, f"{elapsed:.1f}s")
+    table.add_column("Scores")
+    for name, passed, duration, scores in rows:
+        table.add_row(
+            name, "passed" if passed else "failed", f"{duration:.1f}s", scores
+        )
     console.print(table)
+    for name, items in failures.items():
+        console.print(f"\n[bold red]{name}[/]")
+        for item in items:
+            console.print(f"  {escape(item)}")

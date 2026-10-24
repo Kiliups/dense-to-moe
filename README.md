@@ -21,7 +21,8 @@ data/            Activations and GDPval deliverables (host)
 Prerequisites: Docker with Compose and the NVIDIA Container Toolkit.
 
 ```bash
-docker compose up --build
+docker compose up -d --build
+docker compose logs -f
 ```
 
 This builds the image, enables GPU access, and sets up all host mounts.
