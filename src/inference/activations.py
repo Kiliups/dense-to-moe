@@ -5,7 +5,7 @@ from typing import Any, cast
 
 import numpy as np
 import torch
-from inspect_ai.event import ModelEvent
+from inspect_ai.event import ModelEvent, SpanBeginEvent
 from inspect_ai.log import list_eval_logs, read_eval_log
 from transformers import (
     AutoModelForCausalLM,
@@ -15,9 +15,8 @@ from transformers import (
     PreTrainedTokenizerBase,
 )
 
-# Only every STRIDE-th token is recorded, at most 512 of them per call.
-STRIDE = 10
-MAX_TOKENS = 512 * STRIDE
+# Every STRIDE-th token of the whole call is recorded.
+STRIDE = 16
 
 
 def _load_model(base_model: str, masks: dict[str, Any]) -> PreTrainedModel:
@@ -87,7 +86,7 @@ def _tokenize(
         return_dict=False,
         **options.get("chat_template_kwargs", {}),
     )
-    return tuple(cast(list[int], tokens)[:MAX_TOKENS])
+    return tuple(cast(list[int], tokens))
 
 
 def log_activations(base_model: str, model: str, run_dir: Path, out_dir: Path) -> int:
@@ -102,6 +101,9 @@ def log_activations(base_model: str, model: str, run_dir: Path, out_dir: Path) -
             # Keyed by tokens, so identical calls are only captured once.
             calls: dict[tuple[int, ...], str] = {}
             for event in sample.events:
+                # Scoring comes last; its judge calls would skew the masks toward grading.
+                if isinstance(event, SpanBeginEvent) and event.type == "scorer":
+                    break
                 tokens = _tokenize(tokenizer, event, model)
                 if tokens is not None:
                     calls[tokens] = event.uuid or ""
