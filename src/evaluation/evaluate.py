@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import datetime
 from enum import Enum
 from math import ceil
 from pathlib import Path
@@ -15,7 +15,7 @@ from inspect_evals.hle import hle
 from inspect_evals.scicode import scicode
 from inspect_harbor import terminal_bench_2_1
 
-from src.report import BenchmarkRun, create_run_dir, write_report
+from src.report import BenchmarkRun, write_report
 from src.ui import show_benchmark, show_benchmark_result
 
 
@@ -28,13 +28,15 @@ class Benchmark(Enum):
 
 
 def run_benchmark_suite(
-    percentage: int, model: str, benchmarks: list[Benchmark] | None = None
+    percentage: int,
+    model: str,
+    run_dir: Path,
+    started_at: datetime,
+    benchmarks: list[Benchmark] | None = None,
 ) -> None:
     if benchmarks is None:
         benchmarks = list(Benchmark)
 
-    started_at = datetime.now(UTC)
-    run_dir = create_run_dir(started_at)
     results: list[BenchmarkRun] = []
     for position, benchmark in enumerate(benchmarks, start=1):
         show_benchmark(benchmark.value, position, len(benchmarks))

@@ -10,6 +10,8 @@ services:
     environment:
       NVIDIA_VISIBLE_DEVICES: all
       NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      FORCE_COLOR: "1"
+      COLUMNS: "200"
     # If no nvidia runtime is registered, use this instead:
     # deploy:
     #   resources:

@@ -1,4 +1,8 @@
 import argparse
+import atexit
+import os
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -26,3 +30,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     if type(args.percentage) is not int or not 1 <= args.percentage <= 100:
         parser.error("percentage must be an integer between 1 and 100")
     return args
+
+
+def tee_output(path: Path) -> None:
+    read_fd, write_fd = os.pipe()
+    tee = subprocess.Popen(["tee", str(path)], stdin=read_fd)
+    os.close(read_fd)
+    saved = os.dup(1), os.dup(2)
+    os.dup2(write_fd, 1)
+    os.dup2(write_fd, 2)
+
+    def stop() -> None:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os.dup2(saved[0], 1)
+        os.dup2(saved[1], 2)
+        os.close(write_fd)
+        tee.wait()
+
+    atexit.register(stop)
