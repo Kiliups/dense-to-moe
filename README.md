@@ -1,47 +1,44 @@
 # Dense-to-MoE
 
-Evaluation pipeline for local language models with Inspect AI.
+Turns a dense language model into a mixture of experts. A quantized GGUF version of the
+model is run on a benchmark suite with Inspect AI and llama.cpp. The benchmark calls are
+then replayed through the original model to record which FFN neurons fire together.
+These activations are used to group the neurons into experts.
 
-## Layout
+## Structure
 
 ```text
-config.toml      Model, sample percentage, activation logging
-compose.yaml     Container setup incl. GPU and host mounts
-src/main.py      Entrypoint
-src/inference/   Inference server and activation capture
-src/evaluation/  Benchmark suite
-Dockerfile       Runtime image
-logs/            Inspect logs (host)
-data/            Activations and GDPval deliverables (host)
-.cache/          Model and benchmark caches (host)
+src/
+├── main.py              # pipeline: download, benchmark, summarize, record activations
+├── utils.py             # run directory and log output
+├── evaluation/
+│   ├── evaluate.py      # benchmark suite
+│   └── summary.py       # Markdown summary with scores and tokens/s
+└── inference/
+    ├── server.py        # GGUF download and llama.cpp server
+    └── activations.py   # replay through the original model, record FFN masks
+config.toml              # run configuration
+Dockerfile, compose.yaml # container setup
+logs/runs/<run-id>/      # Inspect logs and summary (generated)
+data/activations/        # recorded masks (generated)
 ```
 
 ## Run
 
-Prerequisites: Docker with Compose and the NVIDIA Container Toolkit.
+Requires Docker Compose and the NVIDIA Container Toolkit.
 
 ```bash
 docker compose up -d --build
 docker compose logs -f
 ```
 
-This builds the image, enables GPU access, and sets up all host mounts.
-Results are written to `logs/`, `data/`, and `.cache/` on the host. Progress,
-errors, and a runtime summary are printed in color in the terminal.
-
-The Docker socket is mounted because the benchmarks start their own Inspect
-sandboxes. The container therefore has broad host access; only run trusted
-code.
-
-Configuration in `config.toml`:
+Configure the run in `config.toml`:
 
 ```toml
-model = "Qwen/Qwen3.8-27B"
-percentage = 10
+model = "unsloth/Qwen3.8-27B-GGUF"  # GGUF used for the benchmarks
+base_model = "Qwen/Qwen3.8-27B"     # original model the activations are recorded from
+percentage = 10                     # share of each benchmark's samples to run
 log_activations = true
 ```
 
-```bash
-docker compose logs -f
-docker compose down
-```
+Scores go to `logs/runs/<run-id>/summary.md`, activations to `data/activations/<run-id>/`.
