@@ -1,50 +1,35 @@
-import argparse
 import atexit
 import os
 import subprocess
 import sys
-import tomllib
+from datetime import UTC, datetime
 from pathlib import Path
+from uuid import uuid4
+
+from rich.console import Console
+
+console = Console()
 
 
-def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Run the model benchmark suite.")
-    parser.add_argument(
-        "--config",
-        type=Path,
-        default=Path("config.toml"),
-        help="TOML configuration file",
-    )
-    args = parser.parse_args(argv)
-    try:
-        with args.config.open("rb") as file:
-            config = tomllib.load(file)
-    except (OSError, ValueError) as error:
-        parser.error(f"could not load {args.config}: {error}")
-
-    args.model = config.get("model")
-    args.percentage = config.get("percentage")
-    args.log_activations = config.get("log_activations", False)
-    if not isinstance(args.model, str) or not args.model.strip():
-        parser.error("model must be a non-empty string")
-    if type(args.percentage) is not int or not 1 <= args.percentage <= 100:
-        parser.error("percentage must be an integer between 1 and 100")
-    return args
+def create_run_dir(base_dir: Path = Path("logs/runs")) -> Path:
+    run_dir = base_dir / f"{datetime.now(UTC):%Y-%m-%dT%H-%M-%SZ}-{uuid4().hex[:8]}"
+    run_dir.mkdir(parents=True)
+    return run_dir
 
 
 def tee_output(path: Path) -> None:
     read_fd, write_fd = os.pipe()
     tee = subprocess.Popen(["tee", str(path)], stdin=read_fd)
     os.close(read_fd)
-    saved = os.dup(1), os.dup(2)
+    saved_stdout, saved_stderr = os.dup(1), os.dup(2)
     os.dup2(write_fd, 1)
     os.dup2(write_fd, 2)
 
     def stop() -> None:
         sys.stdout.flush()
         sys.stderr.flush()
-        os.dup2(saved[0], 1)
-        os.dup2(saved[1], 2)
+        os.dup2(saved_stdout, 1)
+        os.dup2(saved_stderr, 2)
         os.close(write_fd)
         tee.wait()
 

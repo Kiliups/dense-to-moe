@@ -1,38 +1,34 @@
-from datetime import UTC, datetime
+import tomllib
+from pathlib import Path
 
-from src.evaluation import run_benchmark_suite
-from src.inference import log_activations, serve
-from src.report import create_run_dir
-from src.ui import show_config, show_info, show_step
-from src.utils import parse_args, tee_output
+from rich.markdown import Markdown
+
+from src.evaluation import run_benchmark_suite, summarize
+from src.inference import download_model, log_activations, serve
+from src.utils import console, create_run_dir, tee_output
 
 
-def main(argv: list[str] | None = None) -> None:
-    started_at = datetime.now(UTC)
-    run_dir = create_run_dir(started_at)
+def main() -> None:
+    config = tomllib.loads(Path("config.toml").read_text())
+    model = config["model"]
+    run_dir = create_run_dir()
     tee_output(run_dir / "pipeline.log")
-    args = parse_args(argv)
+    console.rule("[bold]Dense-to-MoE")
+    console.print(config)
 
-    show_config(args.model, args.percentage, args.log_activations)
-    show_info("Starting inference server ...")
+    files = download_model(model)
+    with serve(files, model):
+        results = run_benchmark_suite(model, config["percentage"], run_dir)
+    summary = summarize(run_dir.name, config, results)
+    (run_dir / "summary.md").write_text(summary)
+    console.print(Markdown(summary))
 
-    with serve(args.model) as model:
-        show_step("Inference server ready")
-        if args.log_activations:
-            log_activations(model, out_dir="data/activations")
-            show_step("Activation logging enabled")
-        run_benchmark_suite(
-            percentage=args.percentage,
-            model=args.model,
-            run_dir=run_dir,
-            started_at=started_at,
-        )
-
-    show_step("Pipeline finished")
+    # Activations are replayed after the server stops, so they never slow down inference.
+    if config.get("log_activations"):
+        out_dir = Path("data/activations") / run_dir.name
+        count = log_activations(config["base_model"], model, run_dir, out_dir)
+        console.print(f"Activation captures: {count} in {out_dir}")
 
 
 if __name__ == "__main__":
-    from rich.traceback import install
-
-    install(show_locals=False)
     main()
