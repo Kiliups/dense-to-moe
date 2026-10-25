@@ -63,6 +63,7 @@ def run_benchmark_suite(
 def run_eval(
     benchmark: Benchmark, percentage: int, model: str, log_dir: Path
 ) -> list[EvalLog]:
+    model_spec = f"openai-api/openai/{model}"
     match benchmark:
         case Benchmark.GDPVAl:
             task = gdpval()
@@ -74,7 +75,7 @@ def run_eval(
             # TODO: GDP.pdf and HLE self-judge. Switch to an external judge
             # such as GPT 6 Luna. 
             task = task_with(
-                gdp_pdf(judge_model=f"openai/{model}"),
+                gdp_pdf(judge_model=model_spec),
                 name="gdp_pdf_tool_enabled",
                 solver=react(tools=[bash(), python()]),
                 sandbox="docker",
@@ -93,14 +94,14 @@ def run_eval(
             task = task_with(
                 hle(),
                 model_roles={
-                    "grader": f"openai/{model}",
-                    "grader_2": f"openai/{model}",
+                    "grader": model_spec,
+                    "grader_2": model_spec,
                 },
             )
 
     logs = eval(
         task,
-        model=f"openai/{model}",
+        model=model_spec,
         limit=ceil(len(task.dataset) * percentage / 100),
         max_samples=1,
         log_dir=str(log_dir / benchmark.value),

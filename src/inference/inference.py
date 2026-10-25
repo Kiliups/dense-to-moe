@@ -54,7 +54,10 @@ def log_activations(llm: PreTrainedModel, out_dir: str) -> None:
 
     def record(name: str):
         def hook(module, args):
-            acts.setdefault(name, []).append(args[0][0].cpu())
+            tensor = args[0][0]
+            buffer = torch.empty(tensor.shape, dtype=tensor.dtype, pin_memory=True)
+            buffer.copy_(tensor, non_blocking=True)
+            acts.setdefault(name, []).append(buffer)
 
         return hook
 
@@ -67,6 +70,7 @@ def log_activations(llm: PreTrainedModel, out_dir: str) -> None:
     def logged_generate(*args, **kwargs):
         acts.clear()
         output = generate(*args, **kwargs)
+        torch.cuda.synchronize()
         torch.save(
             {
                 "token_ids": output[0, :-1].cpu(),

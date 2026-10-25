@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from inspect_ai.event import ModelEvent
 from inspect_ai.log import EvalLog, list_eval_logs, read_eval_log
 from inspect_ai.scorer import INCORRECT
 
@@ -43,9 +44,11 @@ def write_report(
     failures = {result.name: _failures(result, logs) for result, logs in runs}
     failures = {name: items for name, items in failures.items() if items}
     show_summary(rows, failures)
+    tps = _tps([log for _, logs in runs for log in logs])
     report_path = run_dir / "report.md"
     report_path.write_text(
-        _markdown(started_at, model, percentage, rows, failures), encoding="utf-8"
+        _markdown(started_at, model, percentage, rows, failures, tps),
+        encoding="utf-8",
     )
     show_step(f"Report: {report_path}")
 
@@ -56,6 +59,7 @@ def _markdown(
     percentage: int,
     rows: list[tuple[str, bool, float, str]],
     failures: dict[str, list[str]],
+    tps: float | None,
 ) -> str:
     passed = sum(ok for _, ok, _, _ in rows)
     lines = [
@@ -65,6 +69,7 @@ def _markdown(
         f"- **Model:** {model}",
         f"- **Sample size:** {percentage}%",
         f"- **Passed:** {passed}/{len(rows)}",
+        f"- **Average tokens/s:** {'n/a' if tps is None else f'{tps:.1f}'}",
         f"- **Total duration:** {sum(duration for _, _, duration, _ in rows):.1f}s",
         "",
         "| Benchmark | Status | Duration | Scores |",
@@ -103,6 +108,25 @@ def _scores(logs: list[EvalLog]) -> str:
                 label = name if score.name == name else f"{score.name}.{name}"
                 metrics.append(f"{label}={metric.value:.4g}")
     return ", ".join(metrics) or "n/a"
+
+
+def _tps(logs: list[EvalLog]) -> float | None:
+    tokens = 0
+    seconds = 0.0
+    for log in logs:
+        for sample in log.samples or []:
+            for event in sample.events:
+                if not isinstance(event, ModelEvent) or event.call is None:
+                    continue
+                if (
+                    event.error is not None
+                    or event.call.time is None
+                    or event.output.usage is None
+                ):
+                    continue
+                tokens += event.output.usage.output_tokens
+                seconds += event.call.time
+    return tokens / seconds if seconds > 0 else None
 
 
 def _failures(result: BenchmarkRun, logs: list[EvalLog]) -> list[str]:
