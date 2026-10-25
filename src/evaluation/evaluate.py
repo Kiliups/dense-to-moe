@@ -51,8 +51,7 @@ def run_benchmark_suite(
                 )
             )
             show_benchmark_result(benchmark.value, elapsed, error)
-            write_report(run_dir, started_at, model, percentage, results)
-            raise
+            continue
         elapsed = perf_counter() - started
         results.append(BenchmarkRun(name=benchmark.value, duration=elapsed))
         show_benchmark_result(benchmark.value, elapsed)
