@@ -110,7 +110,8 @@ def run_benchmark_suite(
                 model_args={"client_timeout": CLIENT_TIMEOUT},
                 working_limit=SAMPLE_WORKING_LIMIT,
                 log_dir=str(run_dir / benchmark.value),
-                display="plain",
+                display="log",
+                log_level="info",
             )
             results.append(BenchmarkResult(benchmark, perf_counter() - started, logs))
         except Exception as error:
