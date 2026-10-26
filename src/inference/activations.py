@@ -1,4 +1,5 @@
 import json
+from concurrent.futures import Future, ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, cast
@@ -95,6 +96,9 @@ def log_activations(base_model: str, model: str, run_dir: Path, out_dir: Path) -
     masks: dict[str, Any] = {}
     llm = _load_model(base_model, masks)
     captured = 0
+    # One write overlaps the next replay, so the queue never holds more than one capture.
+    writer = ThreadPoolExecutor(max_workers=1)
+    pending: Future[None] | None = None
     for info in list_eval_logs(str(run_dir)):
         log = read_eval_log(info, resolve_attachments=True)
         for sample in log.samples or []:
@@ -119,7 +123,10 @@ def log_activations(base_model: str, model: str, run_dir: Path, out_dir: Path) -
                         torch.tensor([tokens], device=llm.device), use_cache=False, logits_to_keep=1
                     )
                 source = {"log": info.name, "sample_id": sample.id, "event_id": event_id}
-                np.savez(
+                if pending is not None:
+                    pending.result()
+                pending = writer.submit(
+                    np.savez_compressed,
                     out_dir / f"{captured:06}.npz",
                     **masks,
                     token_ids=np.array(tokens[::STRIDE], dtype=np.int32),
@@ -128,4 +135,7 @@ def log_activations(base_model: str, model: str, run_dir: Path, out_dir: Path) -
                     source=json.dumps(source),
                 )
                 captured += 1
+    writer.shutdown()
+    if pending is not None:
+        pending.result()
     return captured
