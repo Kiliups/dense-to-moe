@@ -16,8 +16,8 @@ PORT = 8080
 # Only options that differ from the llama-server defaults.
 SERVER_OPTIONS = {
     "--port": PORT,
-    "--ctx-size": 131072,
-    "--parallel": 1,
+    "--ctx-size": 196608,
+    "--parallel": 2,
     "--flash-attn": "on",
     "--cache-type-k": "q8_0",
     "--cache-type-v": "q8_0",

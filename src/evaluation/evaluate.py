@@ -6,14 +6,19 @@ from time import perf_counter
 
 from gdp_pdf.task import gdp_pdf
 from inspect_ai import Task, eval, task_with
-from inspect_ai.agent import react
+from inspect_ai.agent import as_solver, react
 from inspect_ai.log import EvalLog
-from inspect_ai.model import ContentDocument, ContentText
+from inspect_ai.model import CompactionEdit, ContentDocument, ContentText, ModelInfo, set_model_info
 from inspect_ai.tool import bash, python
 from inspect_evals.gdpval import gdpval
 from inspect_evals.hle import hle
 from inspect_evals.scicode import scicode
 from inspect_harbor import terminal_bench_2_1
+
+CONTEXT_LIMIT = 65536
+MAX_TOKENS = 32768
+CLIENT_TIMEOUT = 1 * 60 * 60
+SAMPLE_WORKING_LIMIT = 2 * 60 * 60
 
 
 class Benchmark(Enum):
@@ -40,7 +45,16 @@ def create_task(benchmark: Benchmark, judge: str) -> Task:
     # TODO: GDP.pdf and HLE self-judge. Switch to an external judge such as GPT 6 Luna.
     match benchmark:
         case Benchmark.GDP_VAL:
-            return gdpval()
+            return gdpval(
+                solver=as_solver(
+                    react(
+                        prompt=None,
+                        tools=[bash(180), python(180)],
+                        submit=False,
+                        compaction=CompactionEdit(),
+                    )
+                )
+            )
         case Benchmark.TERMINAL_BENCH:
             return terminal_bench_2_1()
         case Benchmark.SCI_CODE:
@@ -55,7 +69,7 @@ def _gdp_pdf_with_tools(judge: str) -> Task:
     task = task_with(
         gdp_pdf(hf_repo="Oitaaa/GDP.pdf", judge_model=judge),
         name="gdp_pdf_tool_enabled",
-        solver=react(tools=[bash(), python()]),
+        solver=react(tools=[bash(), python()], compaction=CompactionEdit()),
         sandbox="docker",
     )
     # Give the agent the task's PDF as a file in its sandbox.
@@ -81,6 +95,7 @@ def run_benchmark_suite(
     benchmarks: tuple[Benchmark, ...] = tuple(Benchmark),
 ) -> list[BenchmarkResult]:
     model = f"openai-api/openai/{model}"
+    set_model_info(model, ModelInfo(context_length=CONTEXT_LIMIT))
     results = []
     for benchmark in benchmarks:
         started = perf_counter()
@@ -90,7 +105,10 @@ def run_benchmark_suite(
                 task,
                 model=model,
                 limit=ceil(len(task.dataset) * percentage / 100),
-                max_samples=1,
+                max_samples=2,
+                max_tokens=MAX_TOKENS,
+                model_args={"client_timeout": CLIENT_TIMEOUT},
+                working_limit=SAMPLE_WORKING_LIMIT,
                 log_dir=str(run_dir / benchmark.value),
             )
             results.append(BenchmarkResult(benchmark, perf_counter() - started, logs))
