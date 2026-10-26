@@ -6,6 +6,9 @@ services:
     init: true
     tty: true
     runtime: nvidia
+    env_file:
+      - path: .env
+        required: false
     environment:
       FORCE_COLOR: "1"
       COLUMNS: "100"

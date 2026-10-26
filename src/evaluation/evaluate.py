@@ -8,7 +8,7 @@ from gdp_pdf.task import gdp_pdf
 from inspect_ai import Task, eval, task_with
 from inspect_ai.agent import react
 from inspect_ai.log import EvalLog
-from inspect_ai.model import ContentDocument
+from inspect_ai.model import ContentDocument, ContentText
 from inspect_ai.tool import bash, python
 from inspect_evals.gdpval import gdpval
 from inspect_evals.hle import hle
@@ -53,7 +53,7 @@ def create_task(benchmark: Benchmark, judge: str) -> Task:
 
 def _gdp_pdf_with_tools(judge: str) -> Task:
     task = task_with(
-        gdp_pdf(judge_model=judge),
+        gdp_pdf(hf_repo="Oitaaa/GDP.pdf", judge_model=judge),
         name="gdp_pdf_tool_enabled",
         solver=react(tools=[bash(), python()]),
         sandbox="docker",
@@ -65,9 +65,12 @@ def _gdp_pdf_with_tools(judge: str) -> Task:
         for message in sample.input:
             if isinstance(message.content, str):
                 continue
-            for content in message.content:
+            for index, content in enumerate(message.content):
                 if isinstance(content, ContentDocument):
                     sample.files = {"document.pdf": content.document}
+                    message.content[index] = ContentText(
+                        text="The attached PDF is available as document.pdf."
+                    )
     return task
 
 

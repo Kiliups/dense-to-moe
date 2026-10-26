@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import time
@@ -9,11 +10,13 @@ from urllib.request import urlopen
 
 from huggingface_hub import hf_hub_download
 
+from src.utils import show_table
+
 PORT = 8080
 # Only options that differ from the llama-server defaults.
 SERVER_OPTIONS = {
     "--port": PORT,
-    "--ctx-size": 32768,
+    "--ctx-size": 131072,
     "--parallel": 1,
     "--flash-attn": "on",
     "--cache-type-k": "q8_0",
@@ -52,12 +55,31 @@ def serve(files: ModelFiles, model: str) -> Iterator[None]:
     process = subprocess.Popen(command)
     try:
         _wait_until_ready(process)
+        _show_memory()
         os.environ["OPENAI_BASE_URL"] = f"http://127.0.0.1:{PORT}/v1"
         os.environ["OPENAI_API_KEY"] = "sk-local"
         yield
     finally:
         process.terminate()
         process.wait()
+
+
+def _show_memory() -> None:
+    with urlopen(f"http://127.0.0.1:{PORT}/props") as response:
+        context = json.load(response)["default_generation_settings"]["n_ctx"]
+    query = ["nvidia-smi", "--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"]
+    used, total = (
+        int(mib) / 1024
+        for mib in subprocess.check_output(query, text=True).splitlines()[0].split(",")
+    )
+    show_table(
+        "llama-server",
+        {
+            "Context": f"{context:,} tokens",
+            "GPU used": f"{used:.1f} / {total:.1f} GiB ({used / total:.0%})",
+            "GPU free": f"{total - used:.1f} GiB",
+        },
+    )
 
 
 def _wait_until_ready(process: subprocess.Popen, timeout: float = 600) -> None:

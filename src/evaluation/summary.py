@@ -68,8 +68,12 @@ def _errors(result: BenchmarkResult) -> list[str]:
     errors = [] if result.error is None else [result.error]
     for log in result.logs:
         if log.error is not None:
-            errors.append(" ".join(log.error.message.split()))
+            errors.append(_last_line(log.error.message))
         for sample in log.samples or []:
             if sample.error is not None:
-                errors.append(f"sample {sample.id}: {' '.join(sample.error.message.split())}")
-    return errors
+                errors.append(f"sample {sample.id}: {_last_line(sample.error.message)}")
+    return list(dict.fromkeys(errors))
+
+
+def _last_line(message: str) -> str:
+    return message.strip().splitlines()[-1].strip()

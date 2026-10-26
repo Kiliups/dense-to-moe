@@ -7,8 +7,18 @@ from pathlib import Path
 from uuid import uuid4
 
 from rich.console import Console
+from rich.table import Table
 
 console = Console()
+
+
+def show_table(title: str, rows: dict[str, object]) -> None:
+    table = Table(title=title, show_header=False, title_justify="left")
+    table.add_column(style="bold cyan")
+    table.add_column()
+    for key, value in rows.items():
+        table.add_row(key, str(value))
+    console.print(table)
 
 
 def create_run_dir(base_dir: Path = Path("logs/runs")) -> Path:

@@ -5,7 +5,7 @@ from rich.markdown import Markdown
 
 from src.evaluation import run_benchmark_suite, summarize
 from src.inference import download_model, log_activations, serve
-from src.utils import console, create_run_dir, tee_output
+from src.utils import console, create_run_dir, show_table, tee_output
 
 
 def main() -> None:
@@ -14,7 +14,7 @@ def main() -> None:
     run_dir = create_run_dir()
     tee_output(run_dir / "pipeline.log")
     console.rule("[bold]Dense-to-MoE")
-    console.print(config)
+    show_table("Config", config)
 
     files = download_model(model)
     with serve(files, model):
