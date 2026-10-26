@@ -17,7 +17,7 @@ def main() -> None:
     show_table("Config", config)
 
     files = download_model(model)
-    with serve(files, model):
+    with serve(files, model, run_dir / "llama-server.log"):
         results = run_benchmark_suite(model, config["percentage"], run_dir)
     summary = summarize(run_dir.name, config, results)
     (run_dir / "summary.md").write_text(summary)

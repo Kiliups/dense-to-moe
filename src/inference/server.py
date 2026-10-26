@@ -18,9 +18,10 @@ SERVER_OPTIONS = {
     "--port": PORT,
     "--ctx-size": 196608,
     "--parallel": 2,
+    "--cache-ram": 16384,
     "--flash-attn": "on",
-    "--cache-type-k": "q8_0",
-    "--cache-type-v": "q8_0",
+    "--cache-type-k": "q4_0",
+    "--cache-type-v": "q4_0",
     "--spec-type": "draft-mtp",
     "--spec-draft-n-max": 2,
 }
@@ -43,7 +44,7 @@ def download_model(model: str) -> ModelFiles:
 
 
 @contextmanager
-def serve(files: ModelFiles, model: str) -> Iterator[None]:
+def serve(files: ModelFiles, model: str, log_path: Path) -> Iterator[None]:
     options = {
         **SERVER_OPTIONS,
         "--model": files.model,
@@ -52,9 +53,10 @@ def serve(files: ModelFiles, model: str) -> Iterator[None]:
         "--alias": model,
     }
     command = ["llama-server", *(str(part) for option in options.items() for part in option)]
-    process = subprocess.Popen(command)
+    with log_path.open("w") as log:
+        process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
     try:
-        _wait_until_ready(process)
+        _wait_until_ready(process, log_path)
         _show_memory()
         os.environ["OPENAI_BASE_URL"] = f"http://127.0.0.1:{PORT}/v1"
         os.environ["OPENAI_API_KEY"] = "sk-local"
@@ -82,7 +84,7 @@ def _show_memory() -> None:
     )
 
 
-def _wait_until_ready(process: subprocess.Popen, timeout: float = 600) -> None:
+def _wait_until_ready(process: subprocess.Popen, log_path: Path, timeout: float = 600) -> None:
     deadline = time.monotonic() + timeout
     while process.poll() is None:
         try:
@@ -93,4 +95,4 @@ def _wait_until_ready(process: subprocess.Popen, timeout: float = 600) -> None:
                 message = f"llama-server was not ready after {timeout:.0f} seconds"
                 raise TimeoutError(message) from None
             time.sleep(0.5)
-    raise RuntimeError(f"llama-server exited with status {process.returncode}")
+    raise RuntimeError(f"llama-server exited with status {process.returncode}, see {log_path}")
