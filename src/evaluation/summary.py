@@ -68,12 +68,12 @@ def _errors(result: BenchmarkResult) -> list[str]:
     errors = [] if result.error is None else [result.error]
     for log in result.logs:
         if log.error is not None:
-            errors.append(_last_line(log.error.message))
+            errors.append(_last_line(log.error.traceback))
         for sample in log.samples or []:
             if sample.error is not None:
-                errors.append(f"sample {sample.id}: {_last_line(sample.error.message)}")
+                errors.append(f"sample {sample.id}: {_last_line(sample.error.traceback)}")
     return list(dict.fromkeys(errors))
 
 
-def _last_line(message: str) -> str:
-    return message.strip().splitlines()[-1].strip()
+def _last_line(traceback: str) -> str:
+    return traceback.strip().splitlines()[-1].strip()

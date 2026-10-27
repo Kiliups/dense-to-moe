@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from enum import Enum
+from importlib.resources import files
 from math import ceil
 from pathlib import Path
 from time import perf_counter
@@ -70,7 +71,7 @@ def _gdp_pdf_with_tools(judge: str) -> Task:
         gdp_pdf(hf_repo="Oitaaa/GDP.pdf", judge_model=judge),
         name="gdp_pdf_tool_enabled",
         solver=react(tools=[bash(), python()], compaction=CompactionEdit()),
-        sandbox="docker",
+        sandbox=("docker", str(files("inspect_evals.gdpval") / "Dockerfile")),
     )
     # Give the agent the task's PDF as a file in its sandbox.
     for sample in task.dataset:
@@ -106,6 +107,8 @@ def run_benchmark_suite(
                 model=model,
                 limit=ceil(len(task.dataset) * percentage / 100),
                 max_samples=2,
+                retry_on_error=1,
+                score_on_error=True,
                 max_tokens=MAX_TOKENS,
                 model_args={"client_timeout": CLIENT_TIMEOUT},
                 working_limit=SAMPLE_WORKING_LIMIT,

@@ -24,6 +24,9 @@ SERVER_OPTIONS = {
     "--cache-type-v": "q4_0",
     "--spec-type": "draft-mtp",
     "--spec-draft-n-max": 2,
+    "--temp": 1.0,
+    "--top-k": 20,
+    "--min-p": 0.0,
 }
 
 
@@ -52,7 +55,11 @@ def serve(files: ModelFiles, model: str, log_path: Path) -> Iterator[None]:
         "--spec-draft-model": files.mtp,
         "--alias": model,
     }
-    command = ["llama-server", *(str(part) for option in options.items() for part in option)]
+    command = [
+        "llama-server",
+        "--no-reasoning-preserve",
+        *(str(part) for option in options.items() for part in option),
+    ]
     with log_path.open("w") as log:
         process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
     try:

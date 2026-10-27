@@ -18,6 +18,7 @@ from transformers import (
 
 # Every STRIDE-th token of the whole call is recorded.
 STRIDE = 16
+CHUNK_SIZE = 256 * STRIDE
 
 
 def _load_model(base_model: str, masks: dict[str, Any]) -> PreTrainedModel:
@@ -42,12 +43,13 @@ def _load_model(base_model: str, masks: dict[str, Any]) -> PreTrainedModel:
             if not rows.isfinite().all():
                 raise FloatingPointError(f"{name} activations overflow float16")
             # A positive value marks an active neuron; packing stores eight per byte.
-            masks[name] = np.packbits((rows > 0).cpu().numpy(), axis=-1)
+            mask = np.packbits((rows > 0).cpu().numpy(), axis=-1)
+            masks[name] = np.concatenate([masks[name], mask]) if name in masks else mask
             masks["neuron_count"] = np.array(rows.shape[-1])
 
         return hook
 
-    # Every forward pass overwrites the masks of all layers through these hooks.
+    # Every chunk of a call appends to the masks of all layers through these hooks.
     for name, module in model.named_modules():
         if name.endswith("mlp.down_proj"):
             module.register_forward_pre_hook(record(name))
@@ -90,6 +92,15 @@ def _tokenize(
     return tuple(cast(list[int], tokens))
 
 
+def _replay(llm: PreTrainedModel, tokens: tuple[int, ...]) -> None:
+    cache = None
+    with torch.inference_mode():
+        for start in range(0, len(tokens), CHUNK_SIZE):
+            chunk = torch.tensor([tokens[start : start + CHUNK_SIZE]], device=llm.device)
+            output = llm(chunk, past_key_values=cache, use_cache=True, logits_to_keep=1)
+            cache = output.past_key_values
+
+
 def log_activations(base_model: str, model: str, run_dir: Path, out_dir: Path) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     tokenizer = AutoTokenizer.from_pretrained(base_model)
@@ -118,10 +129,8 @@ def log_activations(base_model: str, model: str, run_dir: Path, out_dir: Path) -
                     len(other) > len(tokens) and other[: len(tokens)] == tokens for other in calls
                 ):
                     continue
-                with torch.inference_mode():
-                    llm(
-                        torch.tensor([tokens], device=llm.device), use_cache=False, logits_to_keep=1
-                    )
+                masks.clear()
+                _replay(llm, tokens)
                 source = {"log": info.name, "sample_id": sample.id, "event_id": event_id}
                 if pending is not None:
                     pending.result()
