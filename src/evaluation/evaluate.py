@@ -3,7 +3,6 @@ from enum import Enum
 from importlib.resources import files
 from math import ceil
 from pathlib import Path
-from time import perf_counter
 
 from gdp_pdf.task import gdp_pdf
 from inspect_ai import Task, eval, task_with
@@ -11,15 +10,19 @@ from inspect_ai.agent import as_solver, react
 from inspect_ai.log import EvalLog
 from inspect_ai.model import CompactionEdit, ContentDocument, ContentText, ModelInfo, set_model_info
 from inspect_ai.tool import bash, python
+from inspect_ai.util import TokenLimit
 from inspect_evals.gdpval import gdpval
 from inspect_evals.hle import hle
 from inspect_evals.scicode import scicode
 from inspect_harbor import terminal_bench_2_1
 
+from src.inference.server import SLOTS
+
 CONTEXT_LIMIT = 65536
 MAX_TOKENS = 32768
 CLIENT_TIMEOUT = 1 * 60 * 60
-SAMPLE_WORKING_LIMIT = 2 * 60 * 60
+SAMPLE_TOKEN_LIMIT = TokenLimit(tokens=128_000, type="output")
+SAMPLE_WORKING_LIMIT = 4 * 60 * 60
 
 
 class Benchmark(Enum):
@@ -33,7 +36,6 @@ class Benchmark(Enum):
 @dataclass
 class BenchmarkResult:
     benchmark: Benchmark
-    duration: float
     logs: list[EvalLog]
     error: str | None = None
 
@@ -97,27 +99,44 @@ def run_benchmark_suite(
 ) -> list[BenchmarkResult]:
     model = f"openai-api/openai/{model}"
     set_model_info(model, ModelInfo(context_length=CONTEXT_LIMIT))
-    results = []
+    tasks: dict[Benchmark, Task] = {}
+    errors: dict[Benchmark, str] = {}
     for benchmark in benchmarks:
-        started = perf_counter()
         try:
             task = create_task(benchmark, judge=model)
-            logs = eval(
-                task,
-                model=model,
-                limit=ceil(len(task.dataset) * percentage / 100),
-                max_samples=2,
-                retry_on_error=1,
-                score_on_error=True,
-                max_tokens=MAX_TOKENS,
-                model_args={"client_timeout": CLIENT_TIMEOUT},
-                working_limit=SAMPLE_WORKING_LIMIT,
-                log_dir=str(run_dir / benchmark.value),
-                display="log",
-                log_level="info",
-            )
-            results.append(BenchmarkResult(benchmark, perf_counter() - started, logs))
+            limit = ceil(len(task.dataset) * percentage / 100)
+            tasks[benchmark] = task_with(task, dataset=task.dataset[:limit])
         except Exception as error:
-            message = f"{type(error).__name__}: {error}"
-            results.append(BenchmarkResult(benchmark, perf_counter() - started, [], message))
-    return results
+            errors[benchmark] = _message(error)
+
+    logs: dict[Benchmark, EvalLog] = {}
+    try:
+        results = eval(
+            list(tasks.values()),
+            model=model,
+            max_tasks=len(tasks),
+            max_samples=SLOTS,
+            max_connections=SLOTS,
+            retry_on_error=1,
+            score_on_error=True,
+            max_tokens=MAX_TOKENS,
+            model_args={"client_timeout": CLIENT_TIMEOUT},
+            token_limit=SAMPLE_TOKEN_LIMIT,
+            working_limit=SAMPLE_WORKING_LIMIT,
+            log_dir=str(run_dir),
+            display="log",
+            log_level="info",
+        )
+        logs = dict(zip(tasks, results, strict=True))
+    except Exception as error:
+        errors |= dict.fromkeys(tasks, _message(error))
+    return [
+        BenchmarkResult(
+            benchmark, [logs[benchmark]] if benchmark in logs else [], errors.get(benchmark)
+        )
+        for benchmark in benchmarks
+    ]
+
+
+def _message(error: Exception) -> str:
+    return f"{type(error).__name__}: {error}"

@@ -13,11 +13,12 @@ from huggingface_hub import hf_hub_download
 from src.utils import show_table
 
 PORT = 8080
+SLOTS = 4
 # Only options that differ from the llama-server defaults.
 SERVER_OPTIONS = {
     "--port": PORT,
-    "--ctx-size": 196608,
-    "--parallel": 2,
+    "--ctx-size": SLOTS * 98304,
+    "--parallel": SLOTS,
     "--cache-ram": 16384,
     "--flash-attn": "on",
     "--cache-type-k": "q4_0",

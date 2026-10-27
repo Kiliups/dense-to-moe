@@ -1,4 +1,5 @@
-from inspect_ai.event import ModelEvent
+from datetime import datetime
+
 from inspect_ai.log import EvalLog
 
 from src.evaluation.evaluate import BenchmarkResult
@@ -14,7 +15,7 @@ def summarize(title: str, config: dict, results: list[BenchmarkResult]) -> str:
         f"- **Base model:** {config['base_model']}",
         f"- **Sample size:** {config['percentage']}%",
         f"- **Passed:** {passed}/{len(results)}",
-        f"- **Duration:** {sum(result.duration for result in results) / 60:.1f} min",
+        f"- **Duration:** {_duration(logs) / 60:.1f} min",
         f"- **Output tokens/s:** {_tokens_per_second(logs)}",
         "",
         "| Benchmark | Status | Duration | Scores |",
@@ -22,7 +23,7 @@ def summarize(title: str, config: dict, results: list[BenchmarkResult]) -> str:
     ]
     for result in results:
         status = "passed" if result.passed else "failed"
-        duration = f"{result.duration / 60:.1f} min"
+        duration = f"{_duration(result.logs) / 60:.1f} min"
         lines.append(
             f"| {result.benchmark.value} | {status} | {duration} | {_scores(result.logs)} |"
         )
@@ -47,20 +48,23 @@ def _scores(logs: list[EvalLog]) -> str:
     return ", ".join(scores) or "n/a"
 
 
+def _duration(logs: list[EvalLog]) -> float:
+    stats = [log.stats for log in logs if log.stats.started_at and log.stats.completed_at]
+    if not stats:
+        return 0.0
+    started = min(datetime.fromisoformat(stat.started_at) for stat in stats)
+    completed = max(datetime.fromisoformat(stat.completed_at) for stat in stats)
+    return (completed - started).total_seconds()
+
+
 def _tokens_per_second(logs: list[EvalLog]) -> str:
-    tokens = seconds = 0.0
-    for log in logs:
-        for sample in log.samples or []:
-            for event in sample.events:
-                if (
-                    isinstance(event, ModelEvent)
-                    and event.error is None
-                    and event.call is not None
-                    and event.call.time is not None
-                    and event.output.usage is not None
-                ):
-                    tokens += event.output.usage.output_tokens
-                    seconds += event.call.time
+    tokens = sum(
+        usage.output_tokens
+        for log in logs
+        for sample in log.samples or []
+        for usage in sample.model_usage.values()
+    )
+    seconds = _duration(logs)
     return f"{tokens / seconds:.1f}" if seconds else "n/a"
 
 
