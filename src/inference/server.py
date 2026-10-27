@@ -17,7 +17,7 @@ SLOTS = 4
 # Only options that differ from the llama-server defaults.
 SERVER_OPTIONS = {
     "--port": PORT,
-    "--ctx-size": SLOTS * 98304,
+    "--ctx-size": SLOTS * 114688,
     "--parallel": SLOTS,
     "--cache-ram": 16384,
     "--flash-attn": "on",

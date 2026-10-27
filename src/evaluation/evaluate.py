@@ -19,8 +19,7 @@ from inspect_harbor import terminal_bench_2_1
 from src.inference.server import SLOTS
 
 CONTEXT_LIMIT = 65536
-MAX_TOKENS = 32768
-CLIENT_TIMEOUT = 1 * 60 * 60
+CLIENT_TIMEOUT = 2 * 60 * 60
 SAMPLE_TOKEN_LIMIT = TokenLimit(tokens=128_000, type="output")
 SAMPLE_WORKING_LIMIT = 4 * 60 * 60
 
@@ -119,7 +118,6 @@ def run_benchmark_suite(
             max_connections=SLOTS,
             retry_on_error=1,
             score_on_error=True,
-            max_tokens=MAX_TOKENS,
             model_args={"client_timeout": CLIENT_TIMEOUT},
             token_limit=SAMPLE_TOKEN_LIMIT,
             working_limit=SAMPLE_WORKING_LIMIT,
