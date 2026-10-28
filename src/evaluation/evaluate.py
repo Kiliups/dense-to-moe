@@ -105,7 +105,7 @@ def run_benchmark_suite(
             task = create_task(benchmark, judge=model)
             limit = ceil(len(task.dataset) * percentage / 100)
             tasks[benchmark] = task_with(task, dataset=task.dataset[:limit])
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001
             errors[benchmark] = _message(error)
 
     logs: dict[Benchmark, EvalLog] = {}
@@ -126,7 +126,7 @@ def run_benchmark_suite(
             log_level="info",
         )
         logs = dict(zip(tasks, results, strict=True))
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001
         errors |= dict.fromkeys(tasks, _message(error))
     return [
         BenchmarkResult(

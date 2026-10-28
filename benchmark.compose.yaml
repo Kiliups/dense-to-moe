@@ -1,0 +1,8 @@
+name: dense-to-moe-benchmark
+services:
+  benchmark:
+    extends:
+      file: compose.yaml
+      service: pipeline
+    container_name: dense-to-moe-benchmark
+    entrypoint: [uv, run, --frozen, python, -m, scripts.benchmark_inference]
