@@ -7,6 +7,7 @@ from typing import NamedTuple
 from urllib.request import Request, urlopen
 
 from inspect_evals.hle import hle
+from rich.progress import Progress, TimeElapsedColumn
 
 from src.inference.server import (
     CONTEXT,
@@ -21,7 +22,7 @@ from src.inference.server import (
 )
 from src.utils import console, create_run_dir, show_table
 
-QUANTS = ( "UD-Q4_K_M", "UD-Q4_K_S", "UD-IQ4_XS")
+QUANTS = ("UD-Q4_K_M", "UD-Q4_K_S", "UD-IQ4_XS")
 SEARCH = (
     [{"quant": quant} for quant in QUANTS],
     [{"kv": kv, "slots": slots} for kv in ("q4_0", "q8_0", "f16") for slots in (2, 4, 6, 8)],
@@ -55,24 +56,31 @@ def main() -> int:
     best = Config(QUANT, KV, SLOTS, DRAFT, P_MIN)
     results: dict[Config, float | str] = {}
     table: dict[str, object] = {}
-    for candidates in SEARCH:
-        for candidate in candidates:
-            config = best._replace(**candidate)
-            if config in results:
-                continue
-            console.print(str(config))
-            try:
-                results[config] = round(measure(model, run_dir, prompt, args, config), 1)
-            except (OSError, KeyError, RuntimeError, TimeoutError) as error:
-                results[config] = f"{type(error).__name__}: {error}"
-            table = {str(config): result for config, result in results.items()}
-            (run_dir / "results.json").write_text(json.dumps(table, indent=2) + "\n")
-        speeds = {config: speed for config, speed in results.items() if isinstance(speed, float)}
-        if speeds:
-            best = max(speeds, key=lambda config: speeds[config])
+    with Progress(
+        *Progress.get_default_columns(), TimeElapsedColumn(), console=console
+    ) as progress:
+        task = progress.add_task("", total=sum(map(len, SEARCH)))
+        for candidates in SEARCH:
+            for candidate in candidates:
+                config = best._replace(**candidate)
+                if config not in results:
+                    progress.update(task, description=str(config))
+                    try:
+                        results[config] = round(measure(model, run_dir, prompt, args, config), 1)
+                    except (OSError, KeyError, RuntimeError, TimeoutError) as error:
+                        results[config] = f"{type(error).__name__}: {error}"
+                    console.print(f"{config}: {results[config]}")
+                    table = {str(config): result for config, result in results.items()}
+                    (run_dir / "results.json").write_text(json.dumps(table, indent=2) + "\n")
+                progress.advance(task)
+            speeds = {
+                config: speed for config, speed in results.items() if isinstance(speed, float)
+            }
+            if speeds:
+                best = max(speeds, key=lambda config: speeds[config])
 
     show_table("Aggregate decode tokens/s", table)
-    if not isinstance(results[best], float):
+    if not isinstance(results.get(best), float):
         console.print("All configurations failed")
         return 1
     console.print(f"Winner: {best!r}")
