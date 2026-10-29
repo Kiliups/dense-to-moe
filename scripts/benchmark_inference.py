@@ -35,37 +35,45 @@ def main() -> int:
 
     results: dict[ServerConfig, float | str] = {}
 
-    def run(config: ServerConfig) -> None:
+    def run(config: ServerConfig) -> float | str:
         results[config] = measure(run_dir / f"{config}.log", messages, config)
         console.print(f"{config}: {results[config]}")
         table = {str(config): result for config, result in results.items()}
         (run_dir / "results.json").write_text(json.dumps(table, indent=2) + "\n")
+        return results[config]
 
     for config in CONFIGS:
         run(config)
-    best = winner(results)
-    if best is not None:
-        for draft in DRAFTS:
-            run(best._replace(**draft))
-        best = winner(results)
+    for base in rank_configs(results):
+        mtp_failed = False
+        for draft_options in DRAFTS:
+            mtp_config = base._replace(**draft_options)
+            result = run(mtp_config)
+            if isinstance(result, str):
+                mtp_failed = True
+                break
+        if not mtp_failed:
+            break
 
+    ranked = rank_configs(results)
     show_table(
-        "Aggregate decode tokens/s", {str(config): result for config, result in results.items()}
+        "Aggregate decode tokens/s",
+        {str(config): result for config, result in (ranked | results).items()},
     )
-    if best is None:
+    if not ranked:
         console.print("All configurations failed")
         return 1
+    best = next(iter(ranked))
     console.print(f"Winner: {best!r}")
     return 0
 
 
-def winner(results: dict[ServerConfig, float | str]) -> ServerConfig | None:
+def rank_configs(results: dict[ServerConfig, float | str]) -> dict[ServerConfig, float]:
     speeds = {config: speed for config, speed in results.items() if not isinstance(speed, str)}
-    if not speeds:
-        return None
-    fastest = max(speeds, key=speeds.__getitem__)
-    same = [config for config in speeds if config._replace(context=fastest.context) == fastest]
-    return max(same, key=lambda config: config.context)
+    ranked_configs = sorted(
+        speeds, key=lambda config: speeds[config] * config.context, reverse=True
+    )
+    return {config: speeds[config] for config in ranked_configs}
 
 
 def measure(log: Path, messages: list[dict[str, str]], config: ServerConfig) -> float | str:
@@ -92,7 +100,7 @@ def measure(log: Path, messages: list[dict[str, str]], config: ServerConfig) -> 
         with serve(files, MODEL, log, config), ThreadPoolExecutor(config.slots) as pool:
             timings = list(pool.map(complete, range(config.slots)))
     except (OSError, KeyError, RuntimeError, TimeoutError) as error:
-        if "out of memory" in log.read_text():
+        if "out of memory" in log.read_text().casefold():
             return "Out of GPU memory"
         return f"{type(error).__name__}: {error}"
     if any(timing["predicted_n"] < MAX_TOKENS for timing in timings):
