@@ -1,4 +1,5 @@
 import json
+import time
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -14,11 +15,15 @@ MODEL = tomllib.loads(Path("config.toml").read_text())["model"]
 OPTIONS = tomllib.loads(Path("benchmark.toml").read_text())
 
 CONFIGS = [
-    ServerConfig(quant=quant, context=context, slots=slots, kv=kv, draft=0, p_min=0.0)
+    ServerConfig(
+        quant=quant, context=context, slots=slots, kv=kv, draft=0, p_min=0.0,
+        cache_prompt=cache_prompt,
+    )
     for quant in OPTIONS["quant"]
     for kv in OPTIONS["kv"]
     for slots in OPTIONS["slots"]
     for context in OPTIONS["context"]
+    for cache_prompt in OPTIONS["cache_prompt"]
 ]
 DRAFTS = [
     {"draft": draft, "p_min": p_min} for draft in OPTIONS["draft"] for p_min in OPTIONS["p_min"]
@@ -47,8 +52,11 @@ def main() -> int:
     for base in rank_configs(results):
         mtp_failed = False
         for draft_options in DRAFTS:
-            mtp_config = base._replace(**draft_options)
-            result = run(mtp_config)
+            for draft_ubatch in OPTIONS["draft_ubatch"]:
+                mtp_config = base._replace(**draft_options, draft_ubatch=draft_ubatch)
+                result = run(mtp_config)
+                if result != "Out of GPU memory":
+                    break
             if isinstance(result, str):
                 mtp_failed = True
                 break
@@ -78,34 +86,57 @@ def rank_configs(results: dict[ServerConfig, float | str]) -> dict[ServerConfig,
 
 def measure(log: Path, messages: list[dict[str, str]], config: ServerConfig) -> float | str:
     files = download_model(MODEL, config.quant)
-    body = json.dumps(
-        {
-            "messages": messages,
-            "max_tokens": MAX_TOKENS,
-            "ignore_eos": True,
-            "cache_prompt": False,
-        }
-    ).encode()
-
-    def complete(_: int) -> dict[str, float]:
-        request = Request(
-            f"http://127.0.0.1:{PORT}/v1/chat/completions",
-            body,
-            {"Content-Type": "application/json"},
-        )
-        with urlopen(request, timeout=3600) as response:
-            return json.load(response)["timings"]
+    def complete(slot: int) -> list[dict[str, float]]:
+        history = list(messages)
+        timings = []
+        for _ in range(2):
+            body = json.dumps(
+                {
+                    "messages": history,
+                    "max_tokens": MAX_TOKENS // 2,
+                    "ignore_eos": True,
+                    "cache_prompt": config.cache_prompt,
+                    "id_slot": slot,
+                    "seed": 42,
+                }
+            ).encode()
+            request = Request(
+                f"http://127.0.0.1:{PORT}/v1/chat/completions",
+                body,
+                {"Content-Type": "application/json"},
+            )
+            with urlopen(request, timeout=3600) as response:
+                result = json.load(response)
+            timings.append(result["timings"])
+            history.extend(
+                [result["choices"][0]["message"], {"role": "user", "content": "Continue."}]
+            )
+        return timings
 
     try:
         with serve(files, MODEL, log, config), ThreadPoolExecutor(config.slots) as pool:
-            timings = list(pool.map(complete, range(config.slots)))
+            started = time.perf_counter()
+            slot_timings = list(pool.map(complete, range(config.slots)))
+            seconds = time.perf_counter() - started
     except (OSError, KeyError, RuntimeError, TimeoutError) as error:
         if "out of memory" in log.read_text().casefold():
             return "Out of GPU memory"
         return f"{type(error).__name__}: {error}"
-    if any(timing["predicted_n"] < MAX_TOKENS for timing in timings):
+    timings = [timing for turns in slot_timings for timing in turns]
+    cached = sum(timing["cache_n"] for timing in timings)
+    processed = sum(timing["prompt_n"] for timing in timings)
+    measurement = {
+        "seconds": seconds,
+        "output_tokens_per_second": sum(timing["predicted_n"] for timing in timings) / seconds,
+        "cached_prompt_tokens": cached,
+        "processed_prompt_tokens": processed,
+        "slot_timings": slot_timings,
+    }
+    log.with_suffix(".json").write_text(json.dumps(measurement, indent=2) + "\n")
+    console.print(f"Prompt tokens: {cached} cached, {processed} processed")
+    if any(timing["predicted_n"] < MAX_TOKENS // 2 for timing in timings):
         return "Incomplete generation"
-    return round(sum(timing["predicted_per_second"] for timing in timings), 1)
+    return round(sum(timing["predicted_per_second"] for timing in timings) / 2, 1)
 
 
 if __name__ == "__main__":

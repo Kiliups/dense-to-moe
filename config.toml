@@ -10,3 +10,6 @@ slots = 4
 kv = "q4_0"
 draft = 2
 p_min = 0.0
+draft_ubatch = 256
+cache_prompt = true
+cache_ram = 32768
