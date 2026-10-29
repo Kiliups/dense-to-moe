@@ -6,6 +6,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 from urllib.request import urlopen
 
 from huggingface_hub import hf_hub_download
@@ -13,30 +14,21 @@ from huggingface_hub import hf_hub_download
 from src.utils import show_table
 
 PORT = 8080
-QUANT = "UD-Q4_K_XL"
-SLOTS = 4
-CONTEXT = 98304
-KV = "q4_0"
-DRAFT = 2
-P_MIN = 0.0
-# Only options that differ from the llama-server defaults.
-SERVER_OPTIONS = {
-    "--port": PORT,
-    "--ctx-size": SLOTS * CONTEXT,
-    "--parallel": SLOTS,
-    "--cache-ram": 16384,
-    "--flash-attn": "on",
-    "--cache-type-k": KV,
-    "--cache-type-v": KV,
-    "--spec-type": "draft-mtp",
-    "--spec-draft-n-max": DRAFT,
-    "--spec-draft-p-min": P_MIN,
-    "--spec-draft-type-k": KV,
-    "--spec-draft-type-v": KV,
-    "--temp": 1.0,
-    "--top-k": 20,
-    "--min-p": 0.0,
-}
+
+
+class ServerConfig(NamedTuple):
+    quant: str
+    context: int
+    slots: int
+    kv: str
+    draft: int
+    p_min: float
+
+    def __str__(self) -> str:
+        return (
+            f"{self.quant}-slots{self.slots}-ctx{self.context}-kv{self.kv}"
+            f"-mtp{self.draft}-p{self.p_min}"
+        )
 
 
 @dataclass(frozen=True)
@@ -46,7 +38,7 @@ class ModelFiles:
     mtp: Path
 
 
-def download_model(model: str, quant: str = QUANT) -> ModelFiles:
+def download_model(model: str, quant: str) -> ModelFiles:
     name = model.rsplit("/", 1)[-1].removesuffix("-GGUF")
     return ModelFiles(
         model=Path(hf_hub_download(model, f"{name}-{quant}.gguf")),
@@ -60,16 +52,31 @@ def serve(
     files: ModelFiles,
     model: str,
     log_path: Path,
-    overrides: dict[str, object] | None = None,
+    config: ServerConfig,
     timeout: float = 600,
 ) -> Iterator[None]:
     options = {
-        **SERVER_OPTIONS,
         "--model": files.model,
         "--mmproj": files.mmproj,
-        "--spec-draft-model": files.mtp,
         "--alias": model,
-        **(overrides or {}),
+        "--flash-attn": "on",
+        "--fit": "off",
+        "--n-gpu-layers": "all",
+        "--port": PORT,
+        "--cache-ram": 32768,
+        "--temp": 1.0,
+        "--top-k": 20,
+        "--min-p": 0.0,
+        "--parallel": config.slots,
+        "--ctx-size": config.slots * config.context,
+        "--cache-type-k": config.kv,
+        "--cache-type-v": config.kv,
+        "--spec-draft-type-k": config.kv,
+        "--spec-draft-type-v": config.kv,
+        "--spec-type": "draft-mtp" if config.draft else "none",
+        "--spec-draft-model": files.mtp if config.draft else None,
+        "--spec-draft-n-max": config.draft or None,
+        "--spec-draft-p-min": config.p_min if config.draft else None,
     }
     command = [
         "llama-server",
@@ -80,7 +87,7 @@ def serve(
         process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
     try:
         _wait_until_ready(process, log_path, timeout)
-        _show_memory()
+        _show_config(config)
         os.environ["OPENAI_BASE_URL"] = f"http://127.0.0.1:{PORT}/v1"
         os.environ["OPENAI_API_KEY"] = "sk-local"
         yield
@@ -93,7 +100,7 @@ def serve(
             process.wait()
 
 
-def _show_memory() -> None:
+def _show_config(config: ServerConfig) -> None:
     with urlopen(f"http://127.0.0.1:{PORT}/props") as response:
         context = json.load(response)["default_generation_settings"]["n_ctx"]
     query = ["nvidia-smi", "--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"]
@@ -101,10 +108,15 @@ def _show_memory() -> None:
         int(mib) / 1024
         for mib in subprocess.check_output(query, text=True).splitlines()[0].split(",")
     )
+
     show_table(
         "llama-server",
         {
+            "Quant": config.quant,
+            "Slots": config.slots,
             "Context": f"{context:,} tokens",
+            "KV cache": config.kv,
+            "MTP draft": f"{config.draft} (p_min={config.p_min})" if config.draft else "off",
             "GPU used": f"{used:.1f} / {total:.1f} GiB ({used / total:.0%})",
             "GPU free": f"{total - used:.1f} GiB",
         },

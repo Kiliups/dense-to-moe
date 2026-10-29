@@ -1,4 +1,4 @@
 from .activations import log_activations
-from .server import download_model, serve
+from .server import ServerConfig, download_model, serve
 
-__all__ = ["download_model", "log_activations", "serve"]
+__all__ = ["ServerConfig", "download_model", "log_activations", "serve"]

@@ -2,3 +2,11 @@ model = "unsloth/Qwen3.8-27B-GGUF"
 base_model = "Qwen/Qwen3.8-27B"
 percentage = 10
 log_activations = true
+
+[server]
+quant = "UD-IQ4_XS"
+context = 98304
+slots = 4
+kv = "q4_0"
+draft = 2
+p_min = 0.0

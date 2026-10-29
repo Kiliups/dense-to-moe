@@ -16,8 +16,6 @@ from inspect_evals.hle import hle
 from inspect_evals.scicode import scicode
 from inspect_harbor import terminal_bench_2_1
 
-from src.inference.server import SLOTS
-
 CONTEXT_LIMIT = 65536
 CLIENT_TIMEOUT = 2 * 60 * 60
 SAMPLE_TOKEN_LIMIT = TokenLimit(tokens=128_000, type="output")
@@ -93,6 +91,7 @@ def _gdp_pdf_with_tools(judge: str) -> Task:
 def run_benchmark_suite(
     model: str,
     percentage: int,
+    slots: int,
     run_dir: Path,
     benchmarks: tuple[Benchmark, ...] = tuple(Benchmark),
 ) -> list[BenchmarkResult]:
@@ -114,8 +113,8 @@ def run_benchmark_suite(
             list(tasks.values()),
             model=model,
             max_tasks=len(tasks),
-            max_samples=SLOTS,
-            max_connections=SLOTS,
+            max_samples=slots,
+            max_connections=slots,
             retry_on_error=1,
             score_on_error=True,
             model_args={"client_timeout": CLIENT_TIMEOUT},
