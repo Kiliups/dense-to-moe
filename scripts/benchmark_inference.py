@@ -45,8 +45,14 @@ def main() -> int:
     for config in CONFIGS:
         run(config)
     for base in rank_configs(results):
-        mtp_results = [run(base._replace(**draft)) for draft in DRAFTS]
-        if any(not isinstance(result, str) for result in mtp_results):
+        mtp_failed = False
+        for draft_options in DRAFTS:
+            mtp_config = base._replace(**draft_options)
+            result = run(mtp_config)
+            if isinstance(result, str):
+                mtp_failed = True
+                break
+        if not mtp_failed:
             break
 
     ranked = rank_configs(results)
@@ -64,9 +70,10 @@ def main() -> int:
 
 def rank_configs(results: dict[ServerConfig, float | str]) -> dict[ServerConfig, float]:
     speeds = {config: speed for config, speed in results.items() if not isinstance(speed, str)}
-    return dict(
-        sorted(speeds.items(), key=lambda item: item[1] * item[0].context, reverse=True)
+    ranked_configs = sorted(
+        speeds, key=lambda config: speeds[config] * config.context, reverse=True
     )
+    return {config: speeds[config] for config in ranked_configs}
 
 
 def measure(log: Path, messages: list[dict[str, str]], config: ServerConfig) -> float | str:
