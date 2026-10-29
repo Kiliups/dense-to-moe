@@ -9,19 +9,19 @@ from inspect_evals.hle import hle
 from src.inference.server import PORT, ServerConfig, download_model, serve
 from src.utils import console, create_run_dir, show_table
 
-MAX_TOKENS = 2048
+MAX_TOKENS = 4096
 MODEL = tomllib.loads(Path("config.toml").read_text())["model"]
-QUANTS = ("UD-Q4_K_M",)
+OPTIONS = tomllib.loads(Path("benchmark.toml").read_text())
 
 CONFIGS = [
     ServerConfig(quant=quant, context=context, slots=slots, kv=kv, draft=0, p_min=0.0)
-    for quant in QUANTS
-    for kv in ("q4_0", "q8_0")
-    for slots in (2, 3, 4)
-    for context in range(98_304, 163_841, 32_768)
+    for quant in OPTIONS["quant"]
+    for kv in OPTIONS["kv"]
+    for slots in OPTIONS["slots"]
+    for context in OPTIONS["context"]
 ]
 DRAFTS = [
-    {"draft": draft, "p_min": p_min} for draft in range(2, 5) for p_min in (0.0, 0.25, 0.5, 0.75)
+    {"draft": draft, "p_min": p_min} for draft in OPTIONS["draft"] for p_min in OPTIONS["p_min"]
 ]
 
 

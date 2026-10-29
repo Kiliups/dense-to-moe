@@ -6,3 +6,5 @@ services:
       service: pipeline
     container_name: dense-to-moe-benchmark
     entrypoint: [uv, run, --frozen, python, -m, scripts.benchmark_inference]
+    volumes:
+      - ./benchmark.toml:/app/benchmark.toml:ro
