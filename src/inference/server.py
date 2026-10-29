@@ -24,14 +24,11 @@ class ServerConfig(NamedTuple):
     draft: int
     p_min: float
     draft_ubatch: int = 0
-    cache_prompt: bool = True
-    cache_ram: int = 32768
 
     def __str__(self) -> str:
         return (
             f"{self.quant}-slots{self.slots}-ctx{self.context}-kv{self.kv}"
             f"-mtp{self.draft}-p{self.p_min}-dub{self.draft_ubatch}"
-            f"-cache{int(self.cache_prompt)}-ram{self.cache_ram}"
         )
 
 
@@ -67,7 +64,7 @@ def serve(
         "--fit": "off",
         "--n-gpu-layers": "all",
         "--port": PORT,
-        "--cache-ram": config.cache_ram,
+        "--cache-ram": 32768,
         "--temp": 1.0,
         "--top-k": 20,
         "--min-p": 0.0,
@@ -80,13 +77,12 @@ def serve(
         "--spec-type": "draft-mtp" if config.draft else "none",
         "--spec-draft-model": files.mtp if config.draft else None,
         "--spec-draft-n-max": config.draft or None,
-        "--spec-draft-p-min": config.p_min if config.draft else None,
         "--spec-draft-n-ubatch": config.draft_ubatch if config.draft else None,
+        "--spec-draft-p-min": config.p_min if config.draft else None,
     }
     command = [
         "llama-server",
         "--no-reasoning-preserve",
-        "--cache-prompt" if config.cache_prompt else "--no-cache-prompt",
         *(str(part) for option in options.items() if option[1] is not None for part in option),
     ]
     with log_path.open("w") as log:
@@ -123,9 +119,6 @@ def _show_config(config: ServerConfig) -> None:
             "Context": f"{context:,} tokens",
             "KV cache": config.kv,
             "MTP draft": f"{config.draft} (p_min={config.p_min})" if config.draft else "off",
-            "Draft microbatch": config.draft_ubatch or "inherit",
-            "Prompt cache": config.cache_prompt,
-            "Host cache": f"{config.cache_ram} MiB",
             "GPU used": f"{used:.1f} / {total:.1f} GiB ({used / total:.0%})",
             "GPU free": f"{total - used:.1f} GiB",
         },

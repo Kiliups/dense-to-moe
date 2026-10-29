@@ -49,15 +49,9 @@ Scores go to `logs/runs/<run-id>/summary.md`, activations to `data/activations/<
 docker compose -f benchmark.compose.yaml up --build
 ```
 
-Compares quantization, KV cache, slots, context and prompt caching from `benchmark.toml`.
-Each slot runs two turns of the first HLE sample, generating 2,048 tokens per turn.
-Configurations retain the decode-throughput × context ranking; prompt processing time
-does not affect that ranking. Per-slot timings, cached/processed prompt-token counts and
-end-to-end throughput are saved alongside each server log as JSON. This checks same-slot
-conversation reuse, not host-cache eviction or cross-slot restoration.
-
-MTP tests try draft microbatches of 512, 256 and 128 on OOM before moving to the next base
-configuration. The first successful microbatch is kept for each draft width/probability;
-other failures still stop that base configuration. Apply the winner to `[server]` in
-`config.toml`, including `draft_ubatch` and `cache_prompt`. `cache_ram` controls the host
-prompt-cache budget in MiB; the default remains 32768. Checkpoint settings are unchanged.
+Finds the llama-server configuration that finishes the full suite fastest. A 100% run
+always has more samples waiting than slots, so it measures aggregate decode throughput
+with every slot busy, each continuing a ~32K-token prompt of HLE questions for 2,048
+tokens. It tunes one factor at a time and keeps the best: the Q4 weight file, then KV
+cache type with slots, then MTP width, then MTP p-min (about 23 server runs). Apply the
+winner via the constants in `src/inference/server.py`.
