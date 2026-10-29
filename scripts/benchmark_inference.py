@@ -11,19 +11,18 @@ from src.utils import console, create_run_dir, show_table
 
 MAX_TOKENS = 2048
 MODEL = tomllib.loads(Path("config.toml").read_text())["model"]
-QUANTS = ("UD-Q4_K_M", "UD-Q4_K_S", "UD-IQ4_XS")
+QUANTS = ("UD-Q4_K_M",)
 
-SEARCH = (
-    [{"quant": quant} for quant in QUANTS],
-    [
-        {"kv": kv, "slots": slots, "context": context}
-        for kv in ("q4_0", "q8_0")
-        for slots in (2, 3, 4)
-        for context in range(65_536, 163_841, 32768)
-    ],
-    [{"draft": draft} for draft in range(5)],
-    [{"p_min": p_min} for p_min in (0.0, 0.25, 0.5, 0.75, 0.9)],
-)
+CONFIGS = [
+    ServerConfig(quant=quant, context=context, slots=slots, kv=kv, draft=0, p_min=0.0)
+    for quant in QUANTS
+    for kv in ("q4_0", "q8_0")
+    for slots in (2, 3, 4)
+    for context in range(98_304, 163_841, 32_768)
+]
+DRAFTS = [
+    {"draft": draft, "p_min": p_min} for draft in range(2, 5) for p_min in (0.0, 0.25, 0.5, 0.75)
+]
 
 
 def main() -> int:
@@ -35,34 +34,38 @@ def main() -> int:
     run_dir = create_run_dir(Path("logs/inference"))
 
     results: dict[ServerConfig, float | str] = {}
-    table: dict[str, object] = {}
 
-    best = ServerConfig(quant=QUANTS[0], context=65_536, slots=2, kv="q4_0", draft=0, p_min=0.0)
+    def run(config: ServerConfig) -> None:
+        results[config] = measure(run_dir / f"{config}.log", messages, config)
+        console.print(f"{config}: {results[config]}")
+        table = {str(config): result for config, result in results.items()}
+        (run_dir / "results.json").write_text(json.dumps(table, indent=2) + "\n")
 
-    for candidates in SEARCH:
-        for candidate in candidates:
-            config = best._replace(**candidate)
-            if not config.draft:
-                config = config._replace(p_min=0.0)
-            if config not in results:
-                results[config] = measure(run_dir / f"{config}.log", messages, config)
-                console.print(f"{config}: {results[config]}")
-                table = {str(config): result for config, result in results.items()}
-                (run_dir / "results.json").write_text(json.dumps(table, indent=2) + "\n")
-        speeds = {config: speed for config, speed in results.items() if not isinstance(speed, str)}
-        if speeds:
-            fastest = max(speeds, key=speeds.__getitem__)
-            same = [
-                config for config in speeds if config._replace(context=fastest.context) == fastest
-            ]
-            best = max(same, key=lambda config: config.context)
+    for config in CONFIGS:
+        run(config)
+    best = winner(results)
+    if best is not None:
+        for draft in DRAFTS:
+            run(best._replace(**draft))
+        best = winner(results)
 
-    show_table("Aggregate decode tokens/s", table)
-    if isinstance(results.get(best, ""), str):
+    show_table(
+        "Aggregate decode tokens/s", {str(config): result for config, result in results.items()}
+    )
+    if best is None:
         console.print("All configurations failed")
         return 1
     console.print(f"Winner: {best!r}")
     return 0
+
+
+def winner(results: dict[ServerConfig, float | str]) -> ServerConfig | None:
+    speeds = {config: speed for config, speed in results.items() if not isinstance(speed, str)}
+    if not speeds:
+        return None
+    fastest = max(speeds, key=speeds.__getitem__)
+    same = [config for config in speeds if config._replace(context=fastest.context) == fastest]
+    return max(same, key=lambda config: config.context)
 
 
 def measure(log: Path, messages: list[dict[str, str]], config: ServerConfig) -> float | str:
