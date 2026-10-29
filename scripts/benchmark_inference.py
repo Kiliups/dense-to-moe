@@ -50,7 +50,9 @@ def main() -> int:
     args = parser.parse_args()
 
     model = tomllib.loads(Path("config.toml").read_text())["model"]
-    questions = [sample.input for sample in hle().dataset if isinstance(sample.input, str)]
+    questions = [
+        sample.input[-1].text for sample in hle().dataset if isinstance(sample.input, list)
+    ]
     prompt = "\n\n".join(questions)[: 4 * args.context] + "\n\nAnswer the last question."
     run_dir = create_run_dir(Path("logs/inference"))
     best = Config(QUANT, KV, SLOTS, DRAFT, P_MIN)
@@ -65,10 +67,16 @@ def main() -> int:
                 config = best._replace(**candidate)
                 if config not in results:
                     progress.update(task, description=str(config))
+                    log = run_dir / f"{config}.log"
                     try:
-                        results[config] = round(measure(model, run_dir, prompt, args, config), 1)
+                        results[config] = round(measure(model, log, prompt, args, config), 1)
                     except (OSError, KeyError, RuntimeError, TimeoutError) as error:
-                        results[config] = f"{type(error).__name__}: {error}"
+                        out_of_memory = log.exists() and "out of memory" in log.read_text()
+                        results[config] = (
+                            "Out of GPU memory"
+                            if out_of_memory
+                            else f"{type(error).__name__}: {error}"
+                        )
                     console.print(f"{config}: {results[config]}")
                     table = {str(config): result for config, result in results.items()}
                     (run_dir / "results.json").write_text(json.dumps(table, indent=2) + "\n")
@@ -87,9 +95,7 @@ def main() -> int:
     return 0
 
 
-def measure(
-    model: str, run_dir: Path, prompt: str, args: argparse.Namespace, config: Config
-) -> float:
+def measure(model: str, log: Path, prompt: str, args: argparse.Namespace, config: Config) -> float:
     files = download_model(model, config.quant)
     draft = config.draft
     options = {
@@ -99,6 +105,8 @@ def measure(
         "--n-gpu-layers": "all",
         "--cache-type-k": config.kv,
         "--cache-type-v": config.kv,
+        "--spec-draft-type-k": config.kv,
+        "--spec-draft-type-v": config.kv,
         "--spec-type": "draft-mtp" if draft else "none",
         "--spec-draft-model": files.mtp if draft else None,
         "--spec-draft-n-max": draft or None,
@@ -123,10 +131,12 @@ def measure(
             return json.load(response)["timings"]
 
     with (
-        serve(files, model, run_dir / f"{config}.log", options, args.timeout),
+        serve(files, model, log, options, args.timeout),
         ThreadPoolExecutor(config.slots) as pool,
     ):
         timings = list(pool.map(complete, range(config.slots)))
+    if any(timing["prompt_n"] < args.context // 2 for timing in timings):
+        raise RuntimeError("Prompt is much shorter than --context")
     if any(timing["predicted_n"] < args.tokens for timing in timings):
         raise RuntimeError("Incomplete generation")
     return sum(timing["predicted_per_second"] for timing in timings)

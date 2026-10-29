@@ -15,7 +15,7 @@ from src.utils import show_table
 PORT = 8080
 QUANT = "UD-Q4_K_XL"
 SLOTS = 4
-CONTEXT = 114688
+CONTEXT = 98304
 KV = "q4_0"
 DRAFT = 2
 P_MIN = 0.0
@@ -31,6 +31,8 @@ SERVER_OPTIONS = {
     "--spec-type": "draft-mtp",
     "--spec-draft-n-max": DRAFT,
     "--spec-draft-p-min": P_MIN,
+    "--spec-draft-type-k": KV,
+    "--spec-draft-type-v": KV,
     "--temp": 1.0,
     "--top-k": 20,
     "--min-p": 0.0,
