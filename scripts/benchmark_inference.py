@@ -25,7 +25,12 @@ from src.utils import console, create_run_dir, show_table
 QUANTS = ("UD-Q4_K_M", "UD-Q4_K_S", "UD-IQ4_XS")
 SEARCH = (
     [{"quant": quant} for quant in QUANTS],
-    [{"kv": kv, "slots": slots} for kv in ("q4_0", "q8_0", "f16") for slots in (2, 4, 6, 8)],
+    [
+        {"kv": kv, "slots": slots, "context": context}
+        for kv in ("q4_0", "q8_0", "f16")
+        for slots in (2, 4, 6, 8)
+        for context in range(32768, 131073, 32768)
+    ],
     [{"draft": draft} for draft in range(5)],
     [{"p_min": p_min} for p_min in (0.0, 0.5, 0.75, 0.9)],
 )
@@ -35,27 +40,31 @@ class Config(NamedTuple):
     quant: str
     kv: str
     slots: int
+    context: int
     draft: int
     p_min: float
 
     def __str__(self) -> str:
-        return f"{self.quant}-kv{self.kv}-slots{self.slots}-mtp{self.draft}-p{self.p_min}"
+        return (
+            f"{self.quant}-kv{self.kv}-slots{self.slots}-ctx{self.context}"
+            f"-mtp{self.draft}-p{self.p_min}"
+        )
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Find the fastest llama-server configuration.")
-    parser.add_argument("--context", type=int, default=32768)
     parser.add_argument("--tokens", type=int, default=2048)
     parser.add_argument("--timeout", type=int, default=3600)
     args = parser.parse_args()
 
     model = tomllib.loads(Path("config.toml").read_text())["model"]
-    questions = [
-        sample.input[-1].text for sample in hle().dataset if isinstance(sample.input, list)
+    messages = [
+        {"role": message.role, "content": message.text}
+        for message in hle().dataset[0].input
+        if not isinstance(message, str)
     ]
-    prompt = "\n\n".join(questions)[: 4 * args.context] + "\n\nAnswer the last question."
     run_dir = create_run_dir(Path("logs/inference"))
-    best = Config(QUANT, KV, SLOTS, DRAFT, P_MIN)
+    best = Config(QUANT, KV, SLOTS, CONTEXT, DRAFT, P_MIN)
     results: dict[Config, float | str] = {}
     table: dict[str, object] = {}
     with Progress(
@@ -69,7 +78,7 @@ def main() -> int:
                     progress.update(task, description=str(config))
                     log = run_dir / f"{config}.log"
                     try:
-                        results[config] = round(measure(model, log, prompt, args, config), 1)
+                        results[config] = round(measure(model, log, messages, args, config), 1)
                     except (OSError, KeyError, RuntimeError, TimeoutError) as error:
                         out_of_memory = log.exists() and "out of memory" in log.read_text()
                         results[config] = (
@@ -86,6 +95,10 @@ def main() -> int:
             }
             if speeds:
                 best = max(speeds, key=lambda config: speeds[config])
+                best = max(
+                    (config for config in speeds if config._replace(context=best.context) == best),
+                    key=lambda config: config.context,
+                )
 
     show_table("Aggregate decode tokens/s", table)
     if not isinstance(results.get(best), float):
@@ -95,12 +108,14 @@ def main() -> int:
     return 0
 
 
-def measure(model: str, log: Path, prompt: str, args: argparse.Namespace, config: Config) -> float:
+def measure(
+    model: str, log: Path, messages: list[dict[str, str]], args: argparse.Namespace, config: Config
+) -> float:
     files = download_model(model, config.quant)
     draft = config.draft
     options = {
         "--parallel": config.slots,
-        "--ctx-size": config.slots * CONTEXT,
+        "--ctx-size": config.slots * config.context,
         "--fit": "off",
         "--n-gpu-layers": "all",
         "--cache-type-k": config.kv,
@@ -114,7 +129,7 @@ def measure(model: str, log: Path, prompt: str, args: argparse.Namespace, config
     }
     body = json.dumps(
         {
-            "messages": [{"role": "user", "content": prompt}],
+            "messages": messages,
             "max_tokens": args.tokens,
             "ignore_eos": True,
             "cache_prompt": False,
@@ -135,8 +150,6 @@ def measure(model: str, log: Path, prompt: str, args: argparse.Namespace, config
         ThreadPoolExecutor(config.slots) as pool,
     ):
         timings = list(pool.map(complete, range(config.slots)))
-    if any(timing["prompt_n"] < args.context // 2 for timing in timings):
-        raise RuntimeError("Prompt is much shorter than --context")
     if any(timing["predicted_n"] < args.tokens for timing in timings):
         raise RuntimeError("Incomplete generation")
     return sum(timing["predicted_per_second"] for timing in timings)
