@@ -12,9 +12,11 @@ from src.utils import console, create_run_dir, show_table
 
 MAX_TOKENS = 4096
 MODEL = tomllib.loads(Path("config.toml").read_text())["model"]
-GPU = subprocess.check_output(
-    ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], text=True
-).splitlines()[0].strip()
+GPU = (
+    subprocess.check_output(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], text=True)
+    .splitlines()[0]
+    .strip()
+)
 PROFILES = tomllib.loads(Path("benchmark.toml").read_text())
 for PROFILE, OPTIONS in PROFILES.items():
     if PROFILE.lower() in GPU.lower():
@@ -58,13 +60,14 @@ def main() -> int:
     for config in CONFIGS:
         run(config)
     for base in rank_configs(results):
-        mtp_succeeded = False
+        mtp_failed = False
         for draft_options in DRAFTS:
             mtp_config = base._replace(**draft_options)
             result = run(mtp_config)
-            if not isinstance(result, str):
-                mtp_succeeded = True
-        if mtp_succeeded:
+            mtp_failed = isinstance(result, str)
+            if mtp_failed:
+                break
+        if not mtp_failed:
             break
 
     ranked = rank_configs(results)
