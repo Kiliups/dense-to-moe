@@ -1,6 +1,8 @@
 services:
   pipeline:
-    build: .
+    build:
+      context: .
+      pull: true
     image: dense-to-moe:latest
     container_name: dense-to-moe
     init: true

@@ -23,11 +23,12 @@ class ServerConfig(NamedTuple):
     kv: str
     draft: int
     p_min: float
+    draft_ubatch: int = 0
 
     def __str__(self) -> str:
         return (
             f"{self.quant}-slots{self.slots}-ctx{self.context}-kv{self.kv}"
-            f"-mtp{self.draft}-p{self.p_min}"
+            f"-mtp{self.draft}-p{self.p_min}-dub{self.draft_ubatch}"
         )
 
 
@@ -60,7 +61,6 @@ def serve(
         "--mmproj": files.mmproj,
         "--alias": model,
         "--flash-attn": "on",
-        "--fit": "off",
         "--n-gpu-layers": "all",
         "--port": PORT,
         "--cache-ram": 32768,
@@ -76,6 +76,7 @@ def serve(
         "--spec-type": "draft-mtp" if config.draft else "none",
         "--spec-draft-model": files.mtp if config.draft else None,
         "--spec-draft-n-max": config.draft or None,
+        "--spec-draft-n-ubatch": config.draft_ubatch if config.draft else None,
         "--spec-draft-p-min": config.p_min if config.draft else None,
     }
     command = [
@@ -117,6 +118,7 @@ def _show_config(config: ServerConfig) -> None:
             "Context": f"{context:,} tokens",
             "KV cache": config.kv,
             "MTP draft": f"{config.draft} (p_min={config.p_min})" if config.draft else "off",
+            "MTP microbatch": (config.draft_ubatch or "auto") if config.draft else "off",
             "GPU used": f"{used:.1f} / {total:.1f} GiB ({used / total:.0%})",
             "GPU free": f"{total - used:.1f} GiB",
         },

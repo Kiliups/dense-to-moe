@@ -21,7 +21,10 @@ CONFIGS = [
     for context in OPTIONS["context"]
 ]
 DRAFTS = [
-    {"draft": draft, "p_min": p_min} for draft in OPTIONS["draft"] for p_min in OPTIONS["p_min"]
+    {"draft": draft, "p_min": p_min, "draft_ubatch": draft_ubatch}
+    for draft_ubatch in OPTIONS["draft_ubatch"]
+    for draft in OPTIONS["draft"]
+    for p_min in OPTIONS["p_min"]
 ]
 
 
@@ -45,14 +48,13 @@ def main() -> int:
     for config in CONFIGS:
         run(config)
     for base in rank_configs(results):
-        mtp_failed = False
+        mtp_succeeded = False
         for draft_options in DRAFTS:
             mtp_config = base._replace(**draft_options)
             result = run(mtp_config)
-            if isinstance(result, str):
-                mtp_failed = True
-                break
-        if not mtp_failed:
+            if not isinstance(result, str):
+                mtp_succeeded = True
+        if mtp_succeeded:
             break
 
     ranked = rank_configs(results)
@@ -70,8 +72,14 @@ def main() -> int:
 
 def rank_configs(results: dict[ServerConfig, float | str]) -> dict[ServerConfig, float]:
     speeds = {config: speed for config, speed in results.items() if not isinstance(speed, str)}
+    if not speeds:
+        return {}
+    max_speed = max(speeds.values()) or 1.0
+    max_context = max(config.context for config in speeds)
     ranked_configs = sorted(
-        speeds, key=lambda config: speeds[config] * config.context, reverse=True
+        speeds,
+        key=lambda config: (speeds[config] / max_speed + config.context / max_context) / 2,
+        reverse=True,
     )
     return {config: speeds[config] for config in ranked_configs}
 
