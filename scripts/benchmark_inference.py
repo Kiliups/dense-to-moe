@@ -1,4 +1,5 @@
 import json
+import subprocess
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -11,7 +12,15 @@ from src.utils import console, create_run_dir, show_table
 
 MAX_TOKENS = 4096
 MODEL = tomllib.loads(Path("config.toml").read_text())["model"]
-OPTIONS = tomllib.loads(Path("benchmark.toml").read_text())
+GPU = subprocess.check_output(
+    ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], text=True
+).splitlines()[0].strip()
+PROFILES = tomllib.loads(Path("benchmark.toml").read_text())
+for PROFILE, OPTIONS in PROFILES.items():
+    if PROFILE.lower() in GPU.lower():
+        break
+else:
+    raise ValueError(f"No benchmark profile matches GPU {GPU!r}")
 
 CONFIGS = [
     ServerConfig(quant=quant, context=context, slots=slots, kv=kv, draft=0, p_min=0.0)
@@ -29,6 +38,7 @@ DRAFTS = [
 
 
 def main() -> int:
+    console.print(f"Benchmark profile: {PROFILE} ({GPU})")
     messages = [
         {"role": message.role, "content": message.text}
         for message in hle().dataset[0].input

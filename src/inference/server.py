@@ -54,7 +54,7 @@ def serve(
     model: str,
     log_path: Path,
     config: ServerConfig,
-    timeout: float = 600,
+    timeout: float = 1800,
 ) -> Iterator[None]:
     options = {
         "--model": files.model,
@@ -125,7 +125,7 @@ def _show_config(config: ServerConfig) -> None:
     )
 
 
-def _wait_until_ready(process: subprocess.Popen, log_path: Path, timeout: float = 600) -> None:
+def _wait_until_ready(process: subprocess.Popen, log_path: Path, timeout: float = 1800) -> None:
     deadline = time.monotonic() + timeout
     while process.poll() is None:
         try:
