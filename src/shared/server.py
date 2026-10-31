@@ -11,7 +11,7 @@ from urllib.request import urlopen
 
 from huggingface_hub import hf_hub_download
 
-from src.utils import log_status, show_table
+from src.shared.utils import log_status, show_table
 
 PORT = 8080
 

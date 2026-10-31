@@ -6,12 +6,12 @@ from urllib.request import Request, urlopen
 
 from inspect_evals.hle import hle
 
-from src.inference.server import PORT, ServerConfig, download_model, gpu_profile, serve
-from src.utils import console, create_run_dir, show_table
+from src.shared.server import PORT, ServerConfig, download_model, gpu_profile, serve
+from src.shared.utils import console, create_run_dir, show_table
 
 MAX_TOKENS = 4096
 MODEL = tomllib.loads(Path("config.toml").read_text())["model"]
-PROFILES = tomllib.loads(Path("benchmark.toml").read_text())
+PROFILES = tomllib.loads(Path("tuning.toml").read_text())
 PROFILE = gpu_profile(PROFILES)
 OPTIONS = PROFILES[PROFILE]
 

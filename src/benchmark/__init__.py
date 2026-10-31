@@ -1,4 +1,4 @@
-from .evaluate import (
+from .suite import (
     Benchmark,
     BenchmarkResult,
     PreparedBenchmarks,

@@ -17,4 +17,4 @@ RUN git clone --depth 1 https://github.com/Job-Bench/job-bench-eval /opt/job-ben
 
 HEALTHCHECK NONE
 ENTRYPOINT []
-CMD ["uv", "run", "--locked", "python", "-m", "src.main"]
+CMD ["uv", "run", "--locked", "python", "-m", "src.benchmark.main"]

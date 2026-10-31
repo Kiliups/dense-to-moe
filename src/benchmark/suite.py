@@ -21,7 +21,7 @@ from inspect_harbor import (
 from inspect_harbor._harbor.sandbox_utils import resolve_env_vars
 from inspect_harbor._harbor.task import harbor
 
-from src.utils import log_status
+from src.shared.utils import log_status
 
 CLIENT_TIMEOUT = 3 * 60 * 60
 SAMPLE_WORKING_LIMIT = 8 * 60 * 60

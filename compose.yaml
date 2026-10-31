@@ -1,25 +1,41 @@
+x-pipeline: &pipeline
+  build:
+    context: .
+    pull: true
+  image: dense-to-moe:latest
+  init: true
+  tty: true
+  runtime: nvidia
+  env_file:
+    - path: .env
+      required: false
+  environment:
+    FORCE_COLOR: "1"
+    COLUMNS: "100"
+  volumes:
+    - ./config.toml:/app/config.toml:ro
+    - ./tuning.toml:/app/tuning.toml:ro
+    - ./logs:/app/logs
+    - ./data:/app/data
+    - ./.cache/huggingface:/root/.cache/huggingface
+    - ./.cache/nv:/root/.nv
+    - ./.cache/inspect_evals:/root/.cache/inspect_evals
+    - ./.cache/inspect_harbor:/root/.cache/inspect_harbor
+    - /var/run/docker.sock:/var/run/docker.sock
+
 services:
-  pipeline:
-    build:
-      context: .
-      pull: true
-    image: dense-to-moe:latest
-    container_name: dense-to-moe
-    init: true
-    tty: true
-    runtime: nvidia
-    env_file:
-      - path: .env
-        required: false
-    environment:
-      FORCE_COLOR: "1"
-      COLUMNS: "100"
-    volumes:
-      - ./config.toml:/app/config.toml:ro
-      - ./logs:/app/logs
-      - ./data:/app/data
-      - ./.cache/huggingface:/root/.cache/huggingface
-      - ./.cache/nv:/root/.nv
-      - ./.cache/inspect_evals:/root/.cache/inspect_evals
-      - ./.cache/inspect_harbor:/root/.cache/inspect_harbor
-      - /var/run/docker.sock:/var/run/docker.sock
+  benchmark:
+    <<: *pipeline
+    container_name: dense-to-moe-benchmark
+    profiles: [benchmark]
+    command: [uv, run, --locked, python, -m, src.benchmark.main]
+  moe:
+    <<: *pipeline
+    container_name: dense-to-moe-moe
+    profiles: [moe]
+    command: [uv, run, --locked, python, -m, src.moe.main]
+  tuning:
+    <<: *pipeline
+    container_name: dense-to-moe-tuning
+    profiles: [tuning]
+    command: [uv, run, --locked, python, -m, src.tuning.main]

@@ -2,7 +2,7 @@ from datetime import datetime
 
 from inspect_ai.log import EvalLog
 
-from src.evaluation.evaluate import BenchmarkResult
+from src.benchmark.suite import BenchmarkResult
 
 
 def summarize(title: str, config: dict, results: list[BenchmarkResult]) -> str:

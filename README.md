@@ -7,18 +7,20 @@ FFN neurons that fire together into experts.
 
 ```text
 src/
-├── main.py              # pipeline: download, benchmark, summarize, record activations
-├── utils.py             # run directory and log output
-├── evaluation/
-│   ├── evaluate.py      # benchmark suite
+├── benchmark/           # benchmark the original model
+│   ├── main.py          # download, serve, run suite, summarize
+│   ├── suite.py         # benchmark tasks and evaluation
 │   └── summary.py       # Markdown summary with scores and tokens/s
-└── inference/
+├── moe/                 # turn the original model into a MoE
+│   ├── main.py          # record activations of the latest benchmark run
+│   └── activations.py   # replay through the original model, record FFN masks
+├── tuning/
+│   └── main.py          # llama-server tuning
+└── shared/
     ├── server.py        # GGUF download and llama.cpp server
-    └── activations.py   # replay through the original model, record FFN masks
-scripts/
-└── benchmark_inference.py  # llama-server tuning
+    └── utils.py         # run directory and log output
 config.toml              # run configuration
-benchmark.toml           # tuning search ranges per GPU
+tuning.toml              # tuning search ranges per GPU
 logs/runs/<run-id>/      # Inspect logs and summary (generated)
 data/activations/        # recorded masks (generated)
 ```
@@ -28,8 +30,8 @@ data/activations/        # recorded masks (generated)
 Requires Docker Compose and the NVIDIA Container Toolkit.
 
 ```bash
-docker compose up -d --build
-docker compose logs -f
+docker compose up -d --build benchmark
+docker compose logs -f benchmark
 ```
 
 Configure the run in `config.toml`:
@@ -37,7 +39,6 @@ Configure the run in `config.toml`:
 ```toml
 model = "Qwen/Qwen3.8-27B"  # original model, its GGUF is unsloth/<name>-GGUF
 percentage = 10             # share of each benchmark's samples to run
-log_activations = true
 
 [server.v100]               # llama-server settings, picked by matching the GPU name
 quant = "UD-Q4_K_S"
@@ -47,7 +48,16 @@ kv = "q4_0"
 draft = 2                   # optional MTP draft tokens, with optional p_min and draft_ubatch
 ```
 
-Scores go to `logs/runs/<run-id>/summary.md`, activations to `data/activations/<run-id>/`.
+Scores go to `logs/runs/<run-id>/summary.md`.
+
+## MoEfication
+
+```bash
+docker compose up --build moe
+```
+
+Replays the latest benchmark run through the original model and records its activations to
+`data/activations/<run-id>/`.
 
 ## Benchmarks
 
@@ -63,8 +73,8 @@ JUDGE_API_KEY=<key>
 ## Tune inference
 
 ```bash
-docker compose -f benchmark.compose.yaml up --build
+docker compose up --build tuning
 ```
 
-Benchmarks the llama-server configurations in `benchmark.toml`; copy the winner from
+Benchmarks the llama-server configurations in `tuning.toml`; copy the winner from
 `logs/inference/<run-id>/` into `[server.<gpu>]` in `config.toml`.
