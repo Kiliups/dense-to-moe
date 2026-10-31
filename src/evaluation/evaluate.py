@@ -1,5 +1,4 @@
 import json
-import time
 from dataclasses import dataclass
 from enum import Enum
 from math import ceil
@@ -11,7 +10,7 @@ from inspect_ai.log import EvalLog
 from inspect_ai.model import ModelInfo, set_model_info
 from inspect_ai.scorer import Score, Scorer, Target, mean, scorer, stderr
 from inspect_ai.solver import Generate, Solver, TaskState, solver
-from inspect_ai.util import ComposeService, sandbox
+from inspect_ai.util import ComposeBuild, ComposeService, sandbox
 from inspect_evals.gpqa import gpqa_diamond
 from inspect_harbor import (
     datacurve_deep_swe_1_1,
@@ -19,6 +18,7 @@ from inspect_harbor import (
     terminal_bench_2_1,
     terminal_bench_science,
 )
+from inspect_harbor._harbor.sandbox_utils import resolve_env_vars
 from inspect_harbor._harbor.task import harbor
 
 from src.utils import log_status
@@ -63,7 +63,10 @@ def create_task(benchmark: Benchmark) -> Task:
         case Benchmark.DEEP_SWE:
             return datacurve_deep_swe_1_1()
         case Benchmark.TERMINAL_BENCH_SCIENCE:
-            return terminal_bench_science()
+            task = terminal_bench_science()
+            for sample in task.dataset:
+                _configure_terminal_bench_science_sandbox(sample)
+            return task
         case Benchmark.GPQA:
             return gpqa_diamond()
         case Benchmark.JOB_BENCH:
@@ -74,6 +77,28 @@ def create_task(benchmark: Benchmark) -> Task:
         case Benchmark.MMMLU:
             task = openai_mmmlu()
             return task_with(task, solver=[task.solver, _write_agent_output()])
+
+
+def _configure_terminal_bench_science_sandbox(sample: Sample) -> None:
+    assert sample.sandbox is not None and sample.metadata is not None
+    config = sample.sandbox.config
+    if "default" in config.services:
+        return
+    environment = sample.metadata["harbor_config"]["environment"]
+    env_dir = Path(sample.metadata["task_dir"]) / "environment"
+    main = config.services.setdefault("main", ComposeService())
+    main.image = main.image or environment["docker_image"]
+    if not (main.image or main.build):
+        main.build = ComposeBuild(context=str(env_dir))
+    main.command = main.command or "tail -f /dev/null"
+    main.init = True
+    main.environment = resolve_env_vars(environment["env"]) | (main.environment or {})
+    main.x_default = True
+    for service in config.services.values():
+        if service.build is not None:
+            if isinstance(service.build, str):
+                service.build = ComposeBuild(context=service.build)
+            service.build.context = str(env_dir / (service.build.context or "."))
 
 
 def _add_job_bench_verifier(sample: Sample) -> None:
@@ -120,10 +145,7 @@ def prepare_benchmarks(
 ) -> PreparedBenchmarks:
     tasks: dict[Benchmark, Task] = {}
     errors: dict[Benchmark, str] = {}
-    log_status(f"Preparing {len(benchmarks)} benchmark tasks")
     for benchmark in benchmarks:
-        log_status(f"Preparing {benchmark.value}")
-        started = time.monotonic()
         try:
             task = create_task(benchmark)
             task.dataset.shuffle(seed=SAMPLE_SEED)
@@ -131,17 +153,8 @@ def prepare_benchmarks(
             tasks[benchmark] = task_with(task, dataset=task.dataset[:limit])
         except Exception as error:  # noqa: BLE001
             errors[benchmark] = _message(error)
-            elapsed = time.monotonic() - started
-            log_status(
-                f"Failed to prepare {benchmark.value} after {elapsed:.1f}s: {errors[benchmark]}"
-            )
         else:
-            elapsed = time.monotonic() - started
-            log_status(
-                f"Prepared {benchmark.value}: {limit}/{len(task.dataset)} samples "
-                f"in {elapsed:.1f}s"
-            )
-    log_status(f"Prepared {len(tasks)}/{len(benchmarks)} benchmark tasks")
+            log_status(f"Prepared {benchmark.value}: {limit}/{len(task.dataset)} samples")
     return PreparedBenchmarks(benchmarks, tasks, errors)
 
 
@@ -159,13 +172,12 @@ def run_benchmark_suite(
     logs: dict[Benchmark, EvalLog] = {}
     if tasks:
         names = ", ".join(benchmark.value for benchmark in tasks)
-        log_status(f"Running evaluation: {names} ({slots} parallel samples)")
-        started = time.monotonic()
+        log_status(f"Running evaluation: {names} (up to {slots} concurrent model requests)")
         try:
             results = eval(
                 list(tasks.values()),
                 model=model,
-                max_tasks=1,
+                max_tasks=len(tasks),
                 max_samples=slots,
                 max_connections=slots,
                 retry_on_error=1,
@@ -173,19 +185,11 @@ def run_benchmark_suite(
                 model_args={"client_timeout": CLIENT_TIMEOUT},
                 working_limit=SAMPLE_WORKING_LIMIT,
                 log_dir=str(run_dir),
-                display="log",
-                log_level="info",
+                display="plain",
             )
             logs = dict(zip(tasks, results, strict=True))
-            log_status(f"Evaluation finished in {time.monotonic() - started:.1f}s")
         except Exception as error:  # noqa: BLE001
             errors |= dict.fromkeys(tasks, _message(error))
-            elapsed = time.monotonic() - started
-            log_status(f"Evaluation failed after {elapsed:.1f}s: {_message(error)}")
-        for benchmark, eval_log in logs.items():
-            log_status(f"{benchmark.value}: {eval_log.status}")
-            if eval_log.error is not None:
-                log_status(f"{benchmark.value} error: {eval_log.error.message}")
     else:
         log_status("No benchmark tasks prepared; skipping evaluation")
     return [

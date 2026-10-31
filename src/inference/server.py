@@ -51,21 +51,11 @@ def gpu_profile(profiles: dict[str, Any]) -> str:
 def download_model(model: str, quant: str) -> ModelFiles:
     name = model.rsplit("/", 1)[-1]
     repo = f"unsloth/{name}-GGUF"
-    log_status(f"Resolving model files from {repo}")
-    files = ModelFiles(
-        model=_download(repo, f"{name}-{quant}.gguf"),
-        mmproj=_download(repo, "mmproj-F16.gguf"),
-        mtp=_download(repo, f"MTP/mtp-{name}-Q4_0.gguf"),
+    return ModelFiles(
+        model=Path(hf_hub_download(repo, f"{name}-{quant}.gguf")),
+        mmproj=Path(hf_hub_download(repo, "mmproj-F16.gguf")),
+        mtp=Path(hf_hub_download(repo, f"MTP/mtp-{name}-Q4_0.gguf")),
     )
-    log_status("Model files ready")
-    return files
-
-
-def _download(repo: str, filename: str) -> Path:
-    log_status(f"Downloading {repo}/{filename}")
-    path = Path(hf_hub_download(repo, filename))
-    log_status(f"Ready {path}")
-    return path
 
 
 @contextmanager
@@ -108,7 +98,6 @@ def serve(
     with log_path.open("w") as log:
         process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
     try:
-        log_status(f"Waiting for llama-server (log: {log_path})")
         _wait_until_ready(process, log_path, timeout)
         _show_config(config)
         os.environ["OPENAI_BASE_URL"] = f"http://127.0.0.1:{PORT}/v1"
@@ -156,21 +145,14 @@ def _show_config(config: ServerConfig) -> None:
 
 
 def _wait_until_ready(process: subprocess.Popen, log_path: Path, timeout: float = 1800) -> None:
-    started = time.monotonic()
-    deadline = started + timeout
-    last_report = started
+    deadline = time.monotonic() + timeout
     while process.poll() is None:
         try:
             urlopen(f"http://127.0.0.1:{PORT}/health", timeout=2).close()
-            log_status(f"llama-server ready after {time.monotonic() - started:.1f}s")
             return
         except OSError:
-            now = time.monotonic()
-            if now > deadline:
+            if time.monotonic() > deadline:
                 message = f"llama-server was not ready after {timeout:.0f} seconds"
                 raise TimeoutError(message) from None
-            if now - last_report >= 10:
-                log_status(f"Still waiting for llama-server after {now - started:.0f}s")
-                last_report = now
             time.sleep(0.5)
     raise RuntimeError(f"llama-server exited with status {process.returncode}, see {log_path}")

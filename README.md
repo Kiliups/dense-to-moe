@@ -51,8 +51,8 @@ Scores go to `logs/runs/<run-id>/summary.md`, activations to `data/activations/<
 
 ## Benchmarks
 
-Terminal-Bench 2.1, DeepSWE, Terminal-Bench-Science, GPQA Diamond, JobBench and MMMLU run in
-this order. JobBench only runs if a judge model is set in `.env`:
+Terminal-Bench 2.1, DeepSWE, Terminal-Bench-Science, GPQA Diamond, JobBench and MMMLU run
+concurrently. JobBench only runs if a judge model is set in `.env`:
 
 ```bash
 JUDGE_API_BASE=https://api.fireworks.ai/inference/v1
