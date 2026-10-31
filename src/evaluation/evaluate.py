@@ -1,4 +1,5 @@
 import json
+import time
 from dataclasses import dataclass
 from enum import Enum
 from math import ceil
@@ -19,6 +20,8 @@ from inspect_harbor import (
     terminal_bench_science,
 )
 from inspect_harbor._harbor.task import harbor
+
+from src.utils import log_status
 
 CLIENT_TIMEOUT = 3 * 60 * 60
 SAMPLE_WORKING_LIMIT = 8 * 60 * 60
@@ -44,6 +47,13 @@ class BenchmarkResult:
     @property
     def passed(self) -> bool:
         return self.error is None and all(log.status == "success" for log in self.logs)
+
+
+@dataclass
+class PreparedBenchmarks:
+    benchmarks: tuple[Benchmark, ...]
+    tasks: dict[Benchmark, Task]
+    errors: dict[Benchmark, str]
 
 
 def create_task(benchmark: Benchmark) -> Task:
@@ -104,19 +114,16 @@ def _write_agent_output() -> Solver:
     return solve
 
 
-def run_benchmark_suite(
-    model: str,
+def prepare_benchmarks(
     percentage: int,
-    slots: int,
-    context: int,
-    run_dir: Path,
     benchmarks: tuple[Benchmark, ...] = tuple(Benchmark),
-) -> list[BenchmarkResult]:
-    model = f"openai-api/openai/{model}"
-    set_model_info(model, ModelInfo(context_length=context))
+) -> PreparedBenchmarks:
     tasks: dict[Benchmark, Task] = {}
     errors: dict[Benchmark, str] = {}
+    log_status(f"Preparing {len(benchmarks)} benchmark tasks")
     for benchmark in benchmarks:
+        log_status(f"Preparing {benchmark.value}")
+        started = time.monotonic()
         try:
             task = create_task(benchmark)
             task.dataset.shuffle(seed=SAMPLE_SEED)
@@ -124,31 +131,68 @@ def run_benchmark_suite(
             tasks[benchmark] = task_with(task, dataset=task.dataset[:limit])
         except Exception as error:  # noqa: BLE001
             errors[benchmark] = _message(error)
+            elapsed = time.monotonic() - started
+            log_status(
+                f"Failed to prepare {benchmark.value} after {elapsed:.1f}s: {errors[benchmark]}"
+            )
+        else:
+            elapsed = time.monotonic() - started
+            log_status(
+                f"Prepared {benchmark.value}: {limit}/{len(task.dataset)} samples "
+                f"in {elapsed:.1f}s"
+            )
+    log_status(f"Prepared {len(tasks)}/{len(benchmarks)} benchmark tasks")
+    return PreparedBenchmarks(benchmarks, tasks, errors)
 
+
+def run_benchmark_suite(
+    model: str,
+    slots: int,
+    context: int,
+    run_dir: Path,
+    prepared: PreparedBenchmarks,
+) -> list[BenchmarkResult]:
+    model = f"openai-api/openai/{model}"
+    set_model_info(model, ModelInfo(context_length=context))
+    tasks = prepared.tasks
+    errors = dict(prepared.errors)
     logs: dict[Benchmark, EvalLog] = {}
-    try:
-        results = eval(
-            list(tasks.values()),
-            model=model,
-            max_tasks=1,
-            max_samples=slots,
-            max_connections=slots,
-            retry_on_error=1,
-            score_on_error=True,
-            model_args={"client_timeout": CLIENT_TIMEOUT},
-            working_limit=SAMPLE_WORKING_LIMIT,
-            log_dir=str(run_dir),
-            display="log",
-            log_level="info",
-        )
-        logs = dict(zip(tasks, results, strict=True))
-    except Exception as error:  # noqa: BLE001
-        errors |= dict.fromkeys(tasks, _message(error))
+    if tasks:
+        names = ", ".join(benchmark.value for benchmark in tasks)
+        log_status(f"Running evaluation: {names} ({slots} parallel samples)")
+        started = time.monotonic()
+        try:
+            results = eval(
+                list(tasks.values()),
+                model=model,
+                max_tasks=1,
+                max_samples=slots,
+                max_connections=slots,
+                retry_on_error=1,
+                score_on_error=True,
+                model_args={"client_timeout": CLIENT_TIMEOUT},
+                working_limit=SAMPLE_WORKING_LIMIT,
+                log_dir=str(run_dir),
+                display="log",
+                log_level="info",
+            )
+            logs = dict(zip(tasks, results, strict=True))
+            log_status(f"Evaluation finished in {time.monotonic() - started:.1f}s")
+        except Exception as error:  # noqa: BLE001
+            errors |= dict.fromkeys(tasks, _message(error))
+            elapsed = time.monotonic() - started
+            log_status(f"Evaluation failed after {elapsed:.1f}s: {_message(error)}")
+        for benchmark, eval_log in logs.items():
+            log_status(f"{benchmark.value}: {eval_log.status}")
+            if eval_log.error is not None:
+                log_status(f"{benchmark.value} error: {eval_log.error.message}")
+    else:
+        log_status("No benchmark tasks prepared; skipping evaluation")
     return [
         BenchmarkResult(
             benchmark, [logs[benchmark]] if benchmark in logs else [], errors.get(benchmark)
         )
-        for benchmark in benchmarks
+        for benchmark in prepared.benchmarks
     ]
 
 

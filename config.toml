@@ -1,6 +1,6 @@
 model = "Qwen/Qwen3.8-27B"
 percentage = 10
-log_activations = true
+log_activations = false
 
 [server.h100]
 quant = "UD-Q4_K_M"

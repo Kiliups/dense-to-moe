@@ -8,8 +8,13 @@ from uuid import uuid4
 
 from rich.console import Console
 from rich.table import Table
+from rich.text import Text
 
 console = Console()
+
+
+def log_status(message: str) -> None:
+    console.print(Text.assemble((f"{datetime.now():%H:%M:%S} ", "dim"), message))
 
 
 def show_table(title: str, rows: dict[str, object]) -> None:
