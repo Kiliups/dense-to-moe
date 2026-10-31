@@ -2,10 +2,13 @@ model = "Qwen/Qwen3.8-27B"
 percentage = 10
 
 [server.h100]
-quant = "UD-Q4_K_M"
+backend = "vllm"
+quant = "Qwen/Qwen3.8-27B-FP8"
 context = 196608
 slots = 16
-kv = "q4_0"
+kv = "fp8"
+batched_tokens = 8192
+memory_utilization = 0.9
 
 [server.v100]
 quant = "UD-Q4_K_M"

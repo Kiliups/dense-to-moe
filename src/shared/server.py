@@ -1,15 +1,16 @@
 import json
 import os
+import signal
 import subprocess
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple
 from urllib.request import urlopen
 
-from huggingface_hub import hf_hub_download
+from huggingface_hub import hf_hub_download, snapshot_download
 
 from src.shared.utils import log_status, show_table
 
@@ -24,19 +25,25 @@ class ServerConfig(NamedTuple):
     draft: int | None = None
     p_min: float | None = None
     draft_ubatch: int | None = None
+    backend: str = "llama.cpp"
+    batched_tokens: int = 8192
+    memory_utilization: float = 0.9
 
     def __str__(self) -> str:
         mtp = {"mtp": self.draft, "p": self.p_min, "dub": self.draft_ubatch} if self.draft else {}
-        return f"{self.quant}-slots{self.slots}-ctx{self.context}-kv{self.kv}" + "".join(
-            f"-{key}{value}" for key, value in mtp.items() if value is not None
+        quant = self.quant.rsplit("/", 1)[-1]
+        batch = f"-batch{self.batched_tokens}" if self.backend == "vllm" else ""
+        return (
+            f"{self.backend}-{quant}-slots{self.slots}-ctx{self.context}-kv{self.kv}{batch}"
+            + "".join(f"-{key}{value}" for key, value in mtp.items() if value is not None)
         )
 
 
 @dataclass(frozen=True)
 class ModelFiles:
     model: Path
-    mmproj: Path
-    mtp: Path
+    mmproj: Path | None = None
+    mtp: Path | None = None
 
 
 def gpu_profile(profiles: dict[str, Any]) -> str:
@@ -48,11 +55,15 @@ def gpu_profile(profiles: dict[str, Any]) -> str:
     raise ValueError(f"No profile matches GPU {gpu!r}")
 
 
-def download_model(model: str, quant: str) -> ModelFiles:
+def download_model(model: str, config: ServerConfig) -> ModelFiles:
+    if config.backend == "vllm":
+        return ModelFiles(model=Path(snapshot_download(config.quant)))
+    if config.backend != "llama.cpp":
+        raise ValueError(f"Unknown server backend: {config.backend}")
     name = model.rsplit("/", 1)[-1]
     repo = f"unsloth/{name}-GGUF"
     return ModelFiles(
-        model=Path(hf_hub_download(repo, f"{name}-{quant}.gguf")),
+        model=Path(hf_hub_download(repo, f"{name}-{config.quant}.gguf")),
         mmproj=Path(hf_hub_download(repo, "mmproj-F16.gguf")),
         mtp=Path(hf_hub_download(repo, f"MTP/mtp-{name}-Q4_0.gguf")),
     )
@@ -66,6 +77,68 @@ def serve(
     config: ServerConfig,
     timeout: float = 1800,
 ) -> Iterator[None]:
+    command = server_command(files, model, config)
+    log_status(f"Starting {config.backend} with {config}")
+    with log_path.open("w") as log:
+        process = subprocess.Popen(
+            command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True
+        )
+    try:
+        _wait_until_ready(process, log_path, timeout)
+        _show_config(config)
+        os.environ["OPENAI_BASE_URL"] = f"http://127.0.0.1:{PORT}/v1"
+        os.environ["OPENAI_API_KEY"] = "sk-local"
+        yield
+    finally:
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGTERM)
+        with suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=30)
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+
+
+def server_command(files: ModelFiles, model: str, config: ServerConfig) -> list[str]:
+    if config.backend == "vllm":
+        options = {
+            "--served-model-name": model,
+            "--host": "127.0.0.1",
+            "--port": PORT,
+            "--max-model-len": config.context,
+            "--max-num-seqs": config.slots,
+            "--max-num-batched-tokens": config.batched_tokens,
+            "--gpu-memory-utilization": config.memory_utilization,
+            "--kv-cache-dtype": config.kv,
+            "--reasoning-parser": "qwen3",
+            "--tool-call-parser": "qwen3_coder",
+            "--override-generation-config": json.dumps(
+                {
+                    "temperature": 1.0,
+                    "top_p": 0.95,
+                    "top_k": 20,
+                    "min_p": 0.0,
+                    "presence_penalty": 0.0,
+                    "repetition_penalty": 1.0,
+                }
+            ),
+            "--speculative-config": (
+                json.dumps({"method": "mtp", "num_speculative_tokens": config.draft})
+                if config.draft
+                else None
+            ),
+        }
+        return [
+            "vllm",
+            "serve",
+            str(files.model),
+            "--enable-auto-tool-choice",
+            "--enable-prefix-caching",
+            "--enable-chunked-prefill",
+            *(str(part) for option in options.items() if option[1] is not None for part in option),
+        ]
+    if config.backend != "llama.cpp":
+        raise ValueError(f"Unknown server backend: {config.backend}")
     options = {
         "--model": files.model,
         "--mmproj": files.mmproj,
@@ -92,31 +165,17 @@ def serve(
         "--spec-draft-n-ubatch": config.draft_ubatch if config.draft else None,
         "--spec-draft-p-min": config.p_min if config.draft else None,
     }
-    command = [
+    return [
         "llama-server",
         *(str(part) for option in options.items() if option[1] is not None for part in option),
     ]
-    log_status(f"Starting llama-server with {config}")
-    with log_path.open("w") as log:
-        process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
-    try:
-        _wait_until_ready(process, log_path, timeout)
-        _show_config(config)
-        os.environ["OPENAI_BASE_URL"] = f"http://127.0.0.1:{PORT}/v1"
-        os.environ["OPENAI_API_KEY"] = "sk-local"
-        yield
-    finally:
-        process.terminate()
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait()
 
 
 def _show_config(config: ServerConfig) -> None:
-    with urlopen(f"http://127.0.0.1:{PORT}/props") as response:
-        context = json.load(response)["default_generation_settings"]["n_ctx"]
+    context = config.context
+    if config.backend == "llama.cpp":
+        with urlopen(f"http://127.0.0.1:{PORT}/props") as response:
+            context = json.load(response)["default_generation_settings"]["n_ctx"]
     query = ["nvidia-smi", "--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"]
     used, total = (
         int(mib) / 1024
@@ -133,7 +192,7 @@ def _show_config(config: ServerConfig) -> None:
     )
 
     show_table(
-        "llama-server",
+        config.backend,
         {
             "Quant": config.quant,
             "Slots": config.slots,
@@ -154,7 +213,7 @@ def _wait_until_ready(process: subprocess.Popen, log_path: Path, timeout: float 
             return
         except OSError:
             if time.monotonic() > deadline:
-                message = f"llama-server was not ready after {timeout:.0f} seconds"
+                message = f"Inference server was not ready after {timeout:.0f} seconds"
                 raise TimeoutError(message) from None
             time.sleep(0.5)
-    raise RuntimeError(f"llama-server exited with status {process.returncode}, see {log_path}")
+    raise RuntimeError(f"Inference server exited with status {process.returncode}, see {log_path}")

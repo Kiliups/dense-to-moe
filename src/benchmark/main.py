@@ -37,9 +37,9 @@ def main() -> None:
         for benchmark in Benchmark
         if benchmark is not Benchmark.JOB_BENCH or os.environ.get("JUDGE_API_KEY")
     )
-    files = download_model(model, server.quant)
+    files = download_model(model, server)
     prepared = prepare_benchmarks(config["percentage"], benchmarks)
-    with serve(files, model, run_dir / "llama-server.log", server):
+    with serve(files, model, run_dir / "server.log", server):
         results = run_benchmark_suite(model, server.slots, server.context, run_dir, prepared)
     summary = summarize(run_dir.name, config, results)
     (run_dir / "summary.md").write_text(summary)
