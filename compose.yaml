@@ -2,20 +2,16 @@ x-pipeline: &pipeline
   build:
     context: .
     pull: true
-    args:
-      SERVER_IMAGE: ${SERVER_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-cuda}
   image: dense-to-moe:latest
   init: true
   tty: true
   runtime: nvidia
-  shm_size: 16gb
   env_file:
     - path: .env
       required: false
   environment:
     FORCE_COLOR: "1"
     COLUMNS: "100"
-    VLLM_ENABLE_CUDA_COMPATIBILITY: ${VLLM_ENABLE_CUDA_COMPATIBILITY:-1}
   volumes:
     - ./config.toml:/app/config.toml:ro
     - ./tuning.toml:/app/tuning.toml:ro

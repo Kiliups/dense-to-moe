@@ -70,7 +70,9 @@ class ServerTests(unittest.TestCase):
         process.wait.side_effect = [subprocess.TimeoutExpired("vllm", 30), 0]
         with (
             tempfile.TemporaryDirectory() as directory,
-            patch.object(server.subprocess, "Popen", return_value=process),
+            patch.object(server.subprocess, "Popen", return_value=process) as launch,
+            patch.object(server.subprocess, "run") as cleanup,
+            patch.object(server.socket, "gethostname", return_value="pipeline"),
             patch.object(server, "_wait_until_ready", side_effect=TimeoutError("startup")),
             patch.object(server.os, "killpg") as kill,
             self.assertRaisesRegex(TimeoutError, "startup"),
@@ -85,6 +87,16 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(kill.call_count, 2)
         self.assertEqual(kill.call_args_list[0].args, (1234, server.signal.SIGTERM))
         self.assertEqual(kill.call_args_list[1].args, (1234, server.signal.SIGKILL))
+        command = launch.call_args.args[0]
+        self.assertEqual(command[:3], ["docker", "run", "--rm"])
+        self.assertEqual(command[command.index("--network") + 1], "container:pipeline")
+        self.assertEqual(command[command.index("--volumes-from") + 1], "pipeline")
+        self.assertEqual(command[command.index("--pid") + 1], "container:pipeline")
+        image = command.index("vllm/vllm-openai:latest")
+        self.assertEqual(command[image + 1], "/models/fp8")
+        self.assertNotIn("serve", command[image + 1 :])
+        container = command[command.index("--name") + 1]
+        self.assertEqual(cleanup.call_args.args[0], ["docker", "rm", "--force", container])
 
 
 class TuningTests(unittest.TestCase):

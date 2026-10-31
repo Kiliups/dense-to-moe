@@ -1,6 +1,7 @@
 import json
 import os
 import signal
+import socket
 import subprocess
 import time
 from collections.abc import Iterator
@@ -9,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple
 from urllib.request import urlopen
+from uuid import uuid4
 
 from huggingface_hub import hf_hub_download, snapshot_download
 
@@ -78,6 +80,33 @@ def serve(
     timeout: float = 1800,
 ) -> Iterator[None]:
     command = server_command(files, model, config)
+    container = None
+    if config.backend == "vllm":
+        container = f"dense-to-moe-vllm-{uuid4().hex[:12]}"
+        parent = socket.gethostname()
+        command = [
+            "docker",
+            "run",
+            "--rm",
+            "--pull",
+            "always",
+            "--name",
+            container,
+            "--gpus",
+            "all",
+            "--network",
+            f"container:{parent}",
+            "--volumes-from",
+            parent,
+            "--pid",
+            f"container:{parent}",
+            "--shm-size",
+            "16g",
+            "--env",
+            "VLLM_ENABLE_CUDA_COMPATIBILITY=1",
+            "vllm/vllm-openai:latest",
+            *command[2:],
+        ]
     log_status(f"Starting {config.backend} with {config}")
     with log_path.open("w") as log:
         process = subprocess.Popen(
@@ -97,6 +126,14 @@ def serve(
         with suppress(ProcessLookupError):
             os.killpg(process.pid, signal.SIGKILL)
         process.wait()
+        if container:
+            subprocess.run(
+                ["docker", "rm", "--force", container],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.STDOUT,
+                timeout=30,
+                check=False,
+            )
 
 
 def server_command(files: ModelFiles, model: str, config: ServerConfig) -> list[str]:
