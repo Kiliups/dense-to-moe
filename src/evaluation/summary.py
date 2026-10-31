@@ -12,7 +12,6 @@ def summarize(title: str, config: dict, results: list[BenchmarkResult]) -> str:
         f"# {title}",
         "",
         f"- **Model:** {config['model']}",
-        f"- **Base model:** {config['base_model']}",
         f"- **Sample size:** {config['percentage']}%",
         f"- **Passed:** {passed}/{len(results)}",
         f"- **Duration:** {_duration(logs) / 60:.1f} min",

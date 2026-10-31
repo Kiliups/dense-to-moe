@@ -1,5 +1,4 @@
 import json
-import subprocess
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -7,25 +6,17 @@ from urllib.request import Request, urlopen
 
 from inspect_evals.hle import hle
 
-from src.inference.server import PORT, ServerConfig, download_model, serve
+from src.inference.server import PORT, ServerConfig, download_model, gpu_profile, serve
 from src.utils import console, create_run_dir, show_table
 
 MAX_TOKENS = 4096
 MODEL = tomllib.loads(Path("config.toml").read_text())["model"]
-GPU = (
-    subprocess.check_output(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], text=True)
-    .splitlines()[0]
-    .strip()
-)
 PROFILES = tomllib.loads(Path("benchmark.toml").read_text())
-for PROFILE, OPTIONS in PROFILES.items():
-    if PROFILE.lower() in GPU.lower():
-        break
-else:
-    raise ValueError(f"No benchmark profile matches GPU {GPU!r}")
+PROFILE = gpu_profile(PROFILES)
+OPTIONS = PROFILES[PROFILE]
 
 CONFIGS = [
-    ServerConfig(quant=quant, context=context, slots=slots, kv=kv, draft=0, p_min=0.0)
+    ServerConfig(quant=quant, context=context, slots=slots, kv=kv)
     for quant in OPTIONS["quant"]
     for kv in OPTIONS["kv"]
     for slots in OPTIONS["slots"]
@@ -40,7 +31,7 @@ DRAFTS = [
 
 
 def main() -> int:
-    console.print(f"Benchmark profile: {PROFILE} ({GPU})")
+    console.print(f"Benchmark profile: {PROFILE}")
     messages = [
         {"role": message.role, "content": message.text}
         for message in hle().dataset[0].input

@@ -4,7 +4,7 @@ from pathlib import Path
 from rich.markdown import Markdown
 
 from src.evaluation import run_benchmark_suite, summarize
-from src.inference import ServerConfig, download_model, log_activations, serve
+from src.inference import ServerConfig, download_model, gpu_profile, log_activations, serve
 from src.utils import console, create_run_dir, show_table, tee_output
 
 
@@ -16,7 +16,7 @@ def main() -> None:
     console.rule("[bold]Dense-to-MoE")
     show_table("Config", config)
 
-    server = ServerConfig(**config["server"])
+    server = ServerConfig(**config["server"][gpu_profile(config["server"])])
     files = download_model(model, server.quant)
     with serve(files, model, run_dir / "llama-server.log", server):
         results = run_benchmark_suite(model, config["percentage"], server.slots, run_dir)
@@ -27,7 +27,7 @@ def main() -> None:
     # Activations are replayed after the server stops, so they never slow down inference.
     if config.get("log_activations"):
         out_dir = Path("data/activations") / run_dir.name
-        count = log_activations(config["base_model"], model, run_dir, out_dir)
+        count = log_activations(model, run_dir, out_dir)
         console.print(f"Activation captures: {count} in {out_dir}")
 
 

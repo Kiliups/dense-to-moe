@@ -101,11 +101,11 @@ def _replay(llm: PreTrainedModel, tokens: tuple[int, ...]) -> None:
             cache = output.past_key_values
 
 
-def log_activations(base_model: str, model: str, run_dir: Path, out_dir: Path) -> int:
+def log_activations(model: str, run_dir: Path, out_dir: Path) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
-    tokenizer = AutoTokenizer.from_pretrained(base_model)
+    tokenizer = AutoTokenizer.from_pretrained(model)
     masks: dict[str, Any] = {}
-    llm = _load_model(base_model, masks)
+    llm = _load_model(model, masks)
     captured = 0
     # One write overlaps the next replay, so the queue never holds more than one capture.
     writer = ThreadPoolExecutor(max_workers=1)
@@ -140,7 +140,7 @@ def log_activations(base_model: str, model: str, run_dir: Path, out_dir: Path) -
                     **masks,
                     token_ids=np.array(tokens[::STRIDE], dtype=np.int32),
                     token_stride=STRIDE,
-                    model=base_model,
+                    model=model,
                     source=json.dumps(source),
                 )
                 captured += 1

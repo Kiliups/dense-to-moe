@@ -1,12 +1,15 @@
-model = "unsloth/Qwen3.8-27B-GGUF"
-base_model = "Qwen/Qwen3.8-27B"
+model = "Qwen/Qwen3.8-27B"
 percentage = 10
 log_activations = true
 
-[server]
-quant = "UD-IQ4_XS"
+[server.h100]
+quant = "UD-Q4_K_M"
+context = 196608
+slots = 16
+kv = "q4_0"
+
+[server.v100]
+quant = "UD-Q4_K_M"
 context = 98304
 slots = 4
 kv = "q4_0"
-draft = 2
-p_min = 0.0

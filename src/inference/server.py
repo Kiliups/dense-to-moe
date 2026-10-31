@@ -6,7 +6,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 from urllib.request import urlopen
 
 from huggingface_hub import hf_hub_download
@@ -21,14 +21,14 @@ class ServerConfig(NamedTuple):
     context: int
     slots: int
     kv: str
-    draft: int
-    p_min: float
-    draft_ubatch: int = 0
+    draft: int | None = None
+    p_min: float | None = None
+    draft_ubatch: int | None = None
 
     def __str__(self) -> str:
-        return (
-            f"{self.quant}-slots{self.slots}-ctx{self.context}-kv{self.kv}"
-            f"-mtp{self.draft}-p{self.p_min}-dub{self.draft_ubatch}"
+        mtp = {"mtp": self.draft, "p": self.p_min, "dub": self.draft_ubatch} if self.draft else {}
+        return f"{self.quant}-slots{self.slots}-ctx{self.context}-kv{self.kv}" + "".join(
+            f"-{key}{value}" for key, value in mtp.items() if value is not None
         )
 
 
@@ -39,12 +39,22 @@ class ModelFiles:
     mtp: Path
 
 
+def gpu_profile(profiles: dict[str, Any]) -> str:
+    query = ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"]
+    gpu = subprocess.check_output(query, text=True).splitlines()[0].strip()
+    for profile in profiles:
+        if profile.lower() in gpu.lower():
+            return profile
+    raise ValueError(f"No profile matches GPU {gpu!r}")
+
+
 def download_model(model: str, quant: str) -> ModelFiles:
-    name = model.rsplit("/", 1)[-1].removesuffix("-GGUF")
+    name = model.rsplit("/", 1)[-1]
+    repo = f"unsloth/{name}-GGUF"
     return ModelFiles(
-        model=Path(hf_hub_download(model, f"{name}-{quant}.gguf")),
-        mmproj=Path(hf_hub_download(model, "mmproj-F16.gguf")),
-        mtp=Path(hf_hub_download(model, f"MTP/mtp-{name}-Q4_0.gguf")),
+        model=Path(hf_hub_download(repo, f"{name}-{quant}.gguf")),
+        mmproj=Path(hf_hub_download(repo, "mmproj-F16.gguf")),
+        mtp=Path(hf_hub_download(repo, f"MTP/mtp-{name}-Q4_0.gguf")),
     )
 
 
@@ -109,6 +119,15 @@ def _show_config(config: ServerConfig) -> None:
         int(mib) / 1024
         for mib in subprocess.check_output(query, text=True).splitlines()[0].split(",")
     )
+    mtp = (
+        {
+            "MTP draft": config.draft,
+            "MTP p_min": config.p_min,
+            "MTP microbatch": config.draft_ubatch,
+        }
+        if config.draft
+        else {}
+    )
 
     show_table(
         "llama-server",
@@ -117,8 +136,7 @@ def _show_config(config: ServerConfig) -> None:
             "Slots": config.slots,
             "Context": f"{context:,} tokens",
             "KV cache": config.kv,
-            "MTP draft": f"{config.draft} (p_min={config.p_min})" if config.draft else "off",
-            "MTP microbatch": (config.draft_ubatch or "auto") if config.draft else "off",
+            **{key: value for key, value in mtp.items() if value is not None},
             "GPU used": f"{used:.1f} / {total:.1f} GiB ({used / total:.0%})",
             "GPU free": f"{total - used:.1f} GiB",
         },
