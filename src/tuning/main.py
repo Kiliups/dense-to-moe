@@ -24,9 +24,9 @@ CONFIGS = [
 ]
 DRAFTS = [
     {"draft": draft, "p_min": p_min, "draft_ubatch": draft_ubatch}
-    for draft_ubatch in OPTIONS["draft_ubatch"]
-    for draft in OPTIONS["draft"]
-    for p_min in OPTIONS["p_min"]
+    for draft_ubatch in OPTIONS.get("draft_ubatch", [None])
+    for draft in OPTIONS.get("draft", [])
+    for p_min in OPTIONS.get("p_min", [None])
 ]
 
 

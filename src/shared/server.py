@@ -75,8 +75,11 @@ def serve(
         "--port": PORT,
         "--cache-ram": 32768,
         "--temp": 1.0,
+        "--top-p": 0.95,
         "--top-k": 20,
         "--min-p": 0.0,
+        "--presence-penalty": 0.0,
+        "--repeat-penalty": 1.0,
         "--parallel": config.slots,
         "--ctx-size": config.slots * config.context,
         "--cache-type-k": config.kv,
@@ -91,7 +94,6 @@ def serve(
     }
     command = [
         "llama-server",
-        "--no-reasoning-preserve",
         *(str(part) for option in options.items() if option[1] is not None for part in option),
     ]
     log_status(f"Starting llama-server with {config}")
