@@ -1,6 +1,5 @@
 # Agents instructions
 
 - Do not add code comments or docstrings when not asked to do so!
-- The target GPU is a V100S.
-- The GPU driver is 570.172.08 (CUDA 12.8).
+- The target GPU is either a V100s or H100 96GB.
 - Always use the latest images and packages in Dockerfile and Compose builds.

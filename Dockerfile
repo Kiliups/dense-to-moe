@@ -8,12 +8,13 @@ COPY --from=docker:cli /usr/local/libexec/docker/cli-plugins /usr/local/libexec/
 WORKDIR /app
 ENV PATH=/app:$PATH UV_LINK_MODE=copy UV_PYTHON=3.13 PYTHONUNBUFFERED=1 \
     PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+COPY . .
+RUN --mount=type=cache,target=/root/.cache/uv uv sync --locked
+
 RUN git clone --depth 1 https://github.com/Job-Bench/job-bench-eval /opt/job-bench-eval \
     && cd /opt/job-bench-eval/harbor \
-    && uv run --no-project --with huggingface-hub python -m jobbench_harbor.prepare
-COPY . .
-RUN --mount=type=cache,target=/root/.cache/uv uv sync --upgrade
+    && /app/.venv/bin/python -m jobbench_harbor.prepare
 
 HEALTHCHECK NONE
 ENTRYPOINT []
-CMD ["uv", "run", "--frozen", "python", "-m", "src.main"]
+CMD ["uv", "run", "--locked", "python", "-m", "src.main"]
