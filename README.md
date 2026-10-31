@@ -1,9 +1,7 @@
 # Dense-to-MoE
 
-Turns a dense language model into a mixture of experts. A quantized GGUF version of the
-model is run on a benchmark suite with Inspect AI and llama.cpp. The benchmark calls are
-then replayed through the original model to record which FFN neurons fire together.
-These activations are used to group the neurons into experts.
+Turns a dense language model into a mixture of experts by benchmarking it and grouping
+FFN neurons that fire together into experts.
 
 ## Structure
 
@@ -17,8 +15,10 @@ src/
 └── inference/
     ├── server.py        # GGUF download and llama.cpp server
     └── activations.py   # replay through the original model, record FFN masks
+scripts/
+└── benchmark_inference.py  # llama-server tuning
 config.toml              # run configuration
-Dockerfile, compose.yaml # container setup
+benchmark.toml           # tuning search ranges per GPU
 logs/runs/<run-id>/      # Inspect logs and summary (generated)
 data/activations/        # recorded masks (generated)
 ```
@@ -35,23 +35,36 @@ docker compose logs -f
 Configure the run in `config.toml`:
 
 ```toml
-model = "unsloth/Qwen3.8-27B-GGUF"  # GGUF used for the benchmarks
-base_model = "Qwen/Qwen3.8-27B"     # original model the activations are recorded from
-percentage = 10                     # share of each benchmark's samples to run
+model = "Qwen/Qwen3.8-27B"  # original model, its GGUF is unsloth/<name>-GGUF
+percentage = 10             # share of each benchmark's samples to run
 log_activations = true
+
+[server.v100]               # llama-server settings, picked by matching the GPU name
+quant = "UD-Q4_K_S"
+context = 98304             # tokens per slot
+slots = 4
+kv = "q4_0"
+draft = 2                   # optional MTP draft tokens, with optional p_min and draft_ubatch
 ```
 
 Scores go to `logs/runs/<run-id>/summary.md`, activations to `data/activations/<run-id>/`.
 
-## Tune inference first
+## Benchmarks
+
+Terminal-Bench 2.1, DeepSWE, Terminal-Bench-Science, GPQA Diamond, JobBench and MMMLU run in
+this order. JobBench only runs if a judge model is set in `.env`:
+
+```bash
+JUDGE_API_BASE=https://api.fireworks.ai/inference/v1
+JUDGE_MODEL=accounts/fireworks/models/<model>
+JUDGE_API_KEY=<key>
+```
+
+## Tune inference
 
 ```bash
 docker compose -f benchmark.compose.yaml up --build
 ```
 
-Finds the llama-server configuration that finishes the full suite fastest. A 100% run
-always has more samples waiting than slots, so it measures aggregate decode throughput
-with every slot busy, each continuing a ~32K-token prompt of HLE questions for 2,048
-tokens. It tunes one factor at a time and keeps the best: the Q4 weight file, then KV
-cache type with slots, then MTP width, then MTP p-min (about 23 server runs). Apply the
-winner via the constants in `src/inference/server.py`.
+Benchmarks the llama-server configurations in `benchmark.toml`; copy the winner from
+`logs/inference/<run-id>/` into `[server.<gpu>]` in `config.toml`.

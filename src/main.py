@@ -1,9 +1,10 @@
+import os
 import tomllib
 from pathlib import Path
 
 from rich.markdown import Markdown
 
-from src.evaluation import run_benchmark_suite, summarize
+from src.evaluation import Benchmark, run_benchmark_suite, summarize
 from src.inference import ServerConfig, download_model, gpu_profile, log_activations, serve
 from src.utils import console, create_run_dir, show_table, tee_output
 
@@ -17,9 +18,16 @@ def main() -> None:
     show_table("Config", config)
 
     server = ServerConfig(**config["server"][gpu_profile(config["server"])])
+    benchmarks = tuple(
+        benchmark
+        for benchmark in Benchmark
+        if benchmark is not Benchmark.JOB_BENCH or os.environ.get("JUDGE_API_KEY")
+    )
     files = download_model(model, server.quant)
     with serve(files, model, run_dir / "llama-server.log", server):
-        results = run_benchmark_suite(model, config["percentage"], server.slots, run_dir)
+        results = run_benchmark_suite(
+            model, config["percentage"], server.slots, server.context, run_dir, benchmarks
+        )
     summary = summarize(run_dir.name, config, results)
     (run_dir / "summary.md").write_text(summary)
     console.print(Markdown(summary))
