@@ -44,7 +44,9 @@ def prepare_run(*, config: Config) -> Store:
     console_log = (run_dir / "console.log").open("w")
     sys.stdout = cast("Any", Tee(stream=sys.stdout, file=console_log))
     sys.stderr = cast("Any", Tee(stream=sys.stderr, file=console_log))
-    logger.addHandler(RichHandler(rich_tracebacks=True))
+    logger.addHandler(
+        RichHandler(rich_tracebacks=True, show_path=False, log_time_format="%H:%M:%S")
+    )
     logger.setLevel(logging.INFO)
     logger.propagate = False
 
@@ -61,10 +63,7 @@ def prepare_run(*, config: Config) -> Store:
         "mtp": store.mtp,
         "p_min": store.p_min,
     }
-    table = Table("Setting", "Value", title="Configuration")
-    for setting, value in settings.items():
-        table.add_row(setting, str(value))
-    Console().print(table)
+    _print_settings(title="Configuration", settings=settings)
 
     return store
 
@@ -79,8 +78,25 @@ def load_profile(*, backend: str | None = None) -> tuple[str, str, dict[str, Any
 
 def load_module_config(*, config: Config) -> dict[str, Any]:
     values = tomllib.loads(Path(f"config/{config.value}.toml").read_text())
-    logger.info("%s config: %s", config.value, values)
+    _print_settings(title=f"{config.value.capitalize()} config", settings=_flatten(values=values))
     return values
+
+
+def _print_settings(*, title: str, settings: dict[str, Any]) -> None:
+    table = Table("Setting", "Value", title=title)
+    for setting, value in settings.items():
+        table.add_row(setting, str(value))
+    Console().print(table)
+
+
+def _flatten(*, values: dict[str, Any], prefix: str = "") -> dict[str, Any]:
+    flat: dict[str, Any] = {}
+    for key, value in values.items():
+        if isinstance(value, dict):
+            flat |= _flatten(values=value, prefix=f"{prefix}{key}.")
+        else:
+            flat[f"{prefix}{key}"] = value
+    return flat
 
 
 def _gpu_profile(*, profiles: dict[str, Any]) -> str:

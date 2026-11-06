@@ -59,6 +59,7 @@ class TaskRunner(ABC):
             max_samples=1,
             max_connections=store.slots,
             log_dir=str(store.run_dir / "logs"),
+            display="plain",
         )
 
     def report(self, *, logs: list[EvalLog]) -> bool:

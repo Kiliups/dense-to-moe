@@ -38,3 +38,6 @@ ENV FORCE_COLOR=1
 ENV TILELANG_CACHE_DIR=/root/.cache/tilelang
 ENV TORCHINDUCTOR_CACHE_DIR=/root/.cache/inductor
 ENV TRITON_CACHE_DIR=/root/.cache/triton
+
+# The NVIDIA entrypoint only prints a banner.
+ENTRYPOINT []
