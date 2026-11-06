@@ -9,7 +9,7 @@ LABEL := project=dense-to-moe
 # Inspect Ai sandboxes
 SANDBOX := name=^/?inspect-
 
-.PHONY: build run benchmark tuning clean-containers clean
+.PHONY: build run benchmark calibration tuning clean-containers clean
 
 build:
 	docker compose build
@@ -20,6 +20,9 @@ run: build
 
 benchmark:
 	@$(MAKE) --no-print-directory run CMD="python -m benchmark.main"
+
+calibration:
+	@$(MAKE) --no-print-directory run CMD="python -m moe.calibration.main"
 
 tuning:
 	@$(MAKE) --no-print-directory run CMD="python -m tuning.main"

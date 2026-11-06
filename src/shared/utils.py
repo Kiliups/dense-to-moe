@@ -17,6 +17,7 @@ logger = logging.getLogger("dense_to_moe")
 
 
 class Config(Enum):
+    CALIBRATION = "calibration"
     BENCHMARK = "benchmark"
     TUNING = "tuning"
 
