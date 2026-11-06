@@ -26,25 +26,29 @@ POLL_SECONDS = 30
 STARTUP_SECONDS = 1 * 60 * 60
 
 V100_ARGS = [
-    "--gpu-memory-utilization",
-    "0.97",
     "--attention-backend",
     "FLASH_ATTN_V100",
+    # The prefill and cache settings follow the 1Cat release profile.
     "--max-num-batched-tokens",
-    "8192",
+    "4096",
+    "--mixed-prefill-step-latency-ms",
+    "0",
     "--block-size",
     "2048",
     "--mamba-block-size",
-    "8192",
+    "2048",
     "--mamba-cache-mode",
     "align",
+    "--enable-prefix-caching",
+    "--partial-prefix-cache",
+    "--prefix-cache-retention-interval",
+    "8192",
     "--limit-mm-per-prompt",
     json.dumps({"image": 0, "video": 0}),
     # INT4 checkpoints need this opt-in kernel, because the default one requires a newer GPU.
     "--kernel-config",
     json.dumps({"layer_execution": {"compressed_tensors_turbomind": True}}),
 ]
-H100_ARGS = ["--language-model-only"]
 
 
 def _download_model(*, store: Store) -> None:
@@ -148,8 +152,10 @@ def _build_vllm_command(*, store: Store) -> list[str]:
         "--tool-call-parser",
         "qwen3_coder",
         "--trust-remote-code",
+        "--language-model-only",
     ]
-    command += V100_ARGS if store.gpu is GPU.V100 else H100_ARGS
+    if store.gpu is GPU.V100:
+        command += V100_ARGS
     if store.p_min is not None:
         command += ["--override-generation-config", json.dumps({"min_p": store.p_min})]
     if store.mtp is not None:
@@ -175,6 +181,8 @@ def _build_llama_command(*, store: Store) -> list[str]:
         "all",
         "-fa",
         "on",
+        "-ub",
+        "2048",
         "--kv-unified-per-slot",
         str(store.context),
         "-np",

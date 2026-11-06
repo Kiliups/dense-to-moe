@@ -6,11 +6,9 @@ export APP_UID := $(shell id -u)
 export APP_GID := $(shell id -g)
 export DOCKER_GID := $(shell stat -c %g /var/run/docker.sock 2>/dev/null)
 
-REMOTE_LOGS ?= dense-to-moe/logs
-
-ifeq ($(firstword $(MAKECMDGOALS)),logs)
+ifneq ($(filter $(firstword $(MAKECMDGOALS)),logs ssh-logs),)
 SERVER := $(word 2,$(MAKECMDGOALS))
-REMOTE_LOGS := $(or $(word 3,$(MAKECMDGOALS)),$(REMOTE_LOGS))
+REMOTE_LOGS := $(word 3,$(MAKECMDGOALS))
 LOGS_ARGS := $(wordlist 2,3,$(MAKECMDGOALS))
 ifneq ($(LOGS_ARGS),)
 # These are arguments, so make must not build them as targets.
@@ -24,7 +22,7 @@ LABEL := project=dense-to-moe
 # Inspect Ai sandboxes
 SANDBOX := name=^/?inspect-
 
-.PHONY: build run benchmark calibration tuning logs fix-permissions clean-containers clean
+.PHONY: build run benchmark calibration tuning logs ssh-logs fix-permissions clean-containers clean
 
 build:
 	docker compose build
@@ -43,12 +41,13 @@ calibration:
 tuning:
 	@$(MAKE) --no-print-directory run CMD="python -m tuning.main"
 
-# Copies logs from a server, e.g. make logs v100s-03 or make logs v100s-03 other/logs.
+# Replaces ./logs with the logs of a server, e.g. make logs v100s-03 /share/dense-to-moe/logs.
 # The recipe stays silent so that REMOTE from .env doesn't reach the console.
-logs:
-	$(if $(and $(SERVER),$(REMOTE)),,$(error Usage: make logs <gpu> [remote path], with REMOTE=user@gpu-<gpu>.<domain> in .env))
-	@mkdir -p $(STORAGE_DIR)/logs/$(SERVER)
-	@rsync -az --info=progress2 $(subst <gpu>,$(SERVER),$(REMOTE)):$(REMOTE_LOGS)/ $(STORAGE_DIR)/logs/$(SERVER)/
+# ssh-logs does the same for a machine that reaches the server only through RELAY in .env.
+ssh-logs: RSYNC_SSH = -e 'ssh $(or $(RELAY),$(error Set RELAY in .env)) ssh'
+logs ssh-logs:
+	$(if $(and $(SERVER),$(filter /%,$(REMOTE_LOGS)),$(REMOTE)),,$(error Usage: make $@ <gpu> <absolute remote path>, with REMOTE=user@gpu-<gpu>.<domain> in .env))
+	@rsync -az --delete --info=progress2 --no-inc-recursive $(RSYNC_SSH) $(subst <gpu>,$(SERVER),$(REMOTE)):$(REMOTE_LOGS)/ logs/
 
 # Takes over files from when the container ran as root. This walks the whole
 # share, so run it once per server rather than on every start.

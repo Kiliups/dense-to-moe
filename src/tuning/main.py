@@ -18,6 +18,7 @@ from shared.utils import Config, load_module_config, load_profile, logger, prepa
 
 CLIENT_TIMEOUT = 60 * 60
 CHARS_PER_TOKEN = 16
+WARMUP_TOKENS = 64
 # How PyTorch, vLLM and llama.cpp report that the GPU memory ran out.
 OUT_OF_MEMORY_PATTERN = re.compile(
     r"out.?of.?memory|no available memory|available kv cache memory|free memory on device"
@@ -93,20 +94,16 @@ async def _measure(*, slots: int, tuning: dict[str, int]) -> dict[str, float]:
     text = "".join(source.read_text() for source in sources)
     tokens = _tokenize(text=text[: tuning["filled_context"] * CHARS_PER_TOKEN])
     size = tuning["filled_context"] - tuning["generated_tokens"]
+    # Shifted by a token, so that no request reuses another's prefix cache.
+    prompts = [tokens[offset : offset + size] for offset in range(2 * slots)]
     async with AsyncOpenAI(
         base_url=BASE_URL, api_key="local", timeout=CLIENT_TIMEOUT, max_retries=0
     ) as client:
+        # One-time costs like kernel compilation must not count towards the measurement.
+        await _generate_all(client=client, prompts=prompts[slots:], max_tokens=WARMUP_TOKENS)
         start = time.perf_counter()
-        runs = await asyncio.gather(
-            *(
-                # Shifted by a token, so that no slot reuses another's prefix cache.
-                _generate(
-                    client=client,
-                    prompt=tokens[slot : slot + size],
-                    max_tokens=tuning["generated_tokens"],
-                )
-                for slot in range(slots)
-            )
+        runs = await _generate_all(
+            client=client, prompts=prompts[:slots], max_tokens=tuning["generated_tokens"]
         )
     elapsed = time.perf_counter() - start
     return {
@@ -114,6 +111,14 @@ async def _measure(*, slots: int, tuning: dict[str, int]) -> dict[str, float]:
         "encode_tps": round(slots * size / max(encode for _, encode, _ in runs), 2),
         "decode_tps": round(sum(generated / decode for generated, _, decode in runs), 2),
     }
+
+
+async def _generate_all(
+    *, client: AsyncOpenAI, prompts: list[list[int]], max_tokens: int
+) -> list[tuple[int, float, float]]:
+    return await asyncio.gather(
+        *(_generate(client=client, prompt=prompt, max_tokens=max_tokens) for prompt in prompts)
+    )
 
 
 async def _generate(
