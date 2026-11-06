@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import re
 import time
 from itertools import product
 from pathlib import Path
@@ -17,6 +18,12 @@ from shared.utils import Config, load_module_config, load_profile, logger, prepa
 
 CLIENT_TIMEOUT = 60 * 60
 CHARS_PER_TOKEN = 16
+# How PyTorch, vLLM and llama.cpp report that the GPU memory ran out.
+OUT_OF_MEMORY_PATTERN = re.compile(
+    r"out.?of.?memory|no available memory|available kv cache memory|free memory on device"
+    r"|(failed|unable) to allocate",
+    re.IGNORECASE,
+)
 
 
 def main() -> None:
@@ -37,15 +44,20 @@ def main() -> None:
                 backend=backend,
                 config=config | {"mtp": config.get("mtp") or None},
             )
-            result = {"backend": backend, **candidate, "tps": 0}
+            result = {"backend": backend, **candidate, "status": "ok", "tps": 0}
 
             try:
                 with serve_model():
                     measured = asyncio.run(_measure(slots=run.slots, tuning=tuning))
             # A configuration that does not fit on the GPU is a result, not a reason to stop.
             except (RuntimeError, OSError, OpenAIError) as error:
-                result["error"] = str(error)
-                logger.error("failed: %s, see %s", type(error).__name__, run_dir / "server.log")
+                log_path = run_dir / "server.log"
+                if reason := _find_out_of_memory(log_path=log_path):
+                    result |= {"status": "out of memory", "error": reason}
+                    logger.warning("out of memory: %s", reason)
+                else:
+                    result |= {"status": "failed", "error": str(error)}
+                    logger.error("failed: %s, see %s", type(error).__name__, log_path)
             else:
                 result |= measured
                 logger.info("%s", _describe(values=measured))
@@ -54,6 +66,13 @@ def main() -> None:
             results.sort(key=lambda result: -result["tps"])
             (store.run_dir / "results.json").write_text(json.dumps(results, indent=2))
     _print_results(results=results)
+
+
+def _find_out_of_memory(*, log_path: Path) -> str | None:
+    if not log_path.exists():
+        return None
+    lines = log_path.read_text(errors="replace").splitlines()
+    return next((line.strip() for line in lines if OUT_OF_MEMORY_PATTERN.search(line)), None)
 
 
 def _describe(*, values: dict[str, Any]) -> str:

@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.request import urlopen
 
 from huggingface_hub import snapshot_download
+from huggingface_hub.errors import LocalEntryNotFoundError
 from rich.console import Console
 from rich.live import Live
 
@@ -25,6 +26,8 @@ POLL_SECONDS = 30
 STARTUP_SECONDS = 1 * 60 * 60
 
 V100_ARGS = [
+    "--gpu-memory-utilization",
+    "0.97",
     "--attention-backend",
     "FLASH_ATTN_V100",
     "--max-num-batched-tokens",
@@ -45,25 +48,25 @@ H100_ARGS = ["--language-model-only"]
 
 
 def _download_model(*, store: Store) -> None:
-    match store.backend:
-        case Backend.VLLM:
-            snapshot_download(store.model)
-        case Backend.LLAMA:
-            # llama-server reads this same cache, but the repo holds every quantization.
-            repo, quantization = store.model.split(":")
-            patterns = [f"*{quantization}*.gguf"]
-            if store.mtp is not None:
-                patterns.append("*mtp-*.gguf")
-            snapshot_download(repo, allow_patterns=patterns)
+    repo, patterns = store.model, None
+    if store.backend is Backend.LLAMA:
+        repo, quantization = store.model.split(":")
+        patterns = [f"*{quantization}*.gguf"]
+        if store.mtp is not None:
+            patterns.append("*mtp-*.gguf")
+    try:
+        snapshot_download(repo, allow_patterns=patterns, local_files_only=True)
+    except LocalEntryNotFoundError:
+        logger.info("downloading model")
+        snapshot_download(repo, allow_patterns=patterns)
+        sys.stderr.write("\n")
+        
 
 
 @contextmanager
 def serve_model() -> Iterator[None]:
     store = get_store()
-    logger.info("downloading model")
     _download_model(store=store)
-    # The download bar leaves its line open, which would swallow the next log line.
-    sys.stderr.write("\n")
     command = (
         _build_vllm_command(store=store)
         if store.backend is Backend.VLLM
@@ -75,8 +78,6 @@ def serve_model() -> Iterator[None]:
     log_path = store.run_dir / "server.log"
     logger.info("server output: %s", log_path)
     with log_path.open("w") as log:
-        # TileLang writes its NVRTC precompiled header to the working directory,
-        # which is read-only for the container user.
         process = subprocess.Popen(
             command,
             stdout=log,

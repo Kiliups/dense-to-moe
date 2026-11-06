@@ -4,9 +4,19 @@ CMD ?= bash
 STORAGE_DIR ?= .
 export APP_UID := $(shell id -u)
 export APP_GID := $(shell id -g)
-export DOCKER_GID := $(shell stat -c %g /var/run/docker.sock)
+export DOCKER_GID := $(shell stat -c %g /var/run/docker.sock 2>/dev/null)
 
-ifeq ($(GPU),)
+REMOTE_LOGS ?= dense-to-moe/logs
+
+ifeq ($(firstword $(MAKECMDGOALS)),logs)
+SERVER := $(word 2,$(MAKECMDGOALS))
+REMOTE_LOGS := $(or $(word 3,$(MAKECMDGOALS)),$(REMOTE_LOGS))
+LOGS_ARGS := $(wordlist 2,3,$(MAKECMDGOALS))
+ifneq ($(LOGS_ARGS),)
+# These are arguments, so make must not build them as targets.
+$(eval $(LOGS_ARGS):;@:)
+endif
+else ifeq ($(GPU),)
 $(error No supported GPU detected; set GPU=v100 or GPU=h100)
 endif
 
@@ -14,7 +24,7 @@ LABEL := project=dense-to-moe
 # Inspect Ai sandboxes
 SANDBOX := name=^/?inspect-
 
-.PHONY: build run benchmark calibration tuning fix-permissions clean-containers clean
+.PHONY: build run benchmark calibration tuning logs fix-permissions clean-containers clean
 
 build:
 	docker compose build
@@ -32,6 +42,13 @@ calibration:
 
 tuning:
 	@$(MAKE) --no-print-directory run CMD="python -m tuning.main"
+
+# Copies logs from a server, e.g. make logs v100s-03 or make logs v100s-03 other/logs.
+# The recipe stays silent so that REMOTE from .env doesn't reach the console.
+logs:
+	$(if $(and $(SERVER),$(REMOTE)),,$(error Usage: make logs <gpu> [remote path], with REMOTE=user@gpu-<gpu>.<domain> in .env))
+	@mkdir -p $(STORAGE_DIR)/logs/$(SERVER)
+	@rsync -az --info=progress2 $(subst <gpu>,$(SERVER),$(REMOTE)):$(REMOTE_LOGS)/ $(STORAGE_DIR)/logs/$(SERVER)/
 
 # Takes over files from when the container ran as root. This walks the whole
 # share, so run it once per server rather than on every start.
