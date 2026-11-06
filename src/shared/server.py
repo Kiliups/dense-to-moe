@@ -3,6 +3,7 @@ import os
 import signal
 import socket
 import subprocess
+import sys
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
@@ -10,6 +11,7 @@ from pathlib import Path
 from urllib.request import urlopen
 
 from huggingface_hub import snapshot_download
+from rich.console import Console
 
 from shared.store import GPU, Backend, Store, get_store
 from shared.utils import logger
@@ -85,15 +87,13 @@ def _stop_server(*, process: subprocess.Popen[bytes]) -> None:
 
 def _wait_for_server(*, process: subprocess.Popen[bytes], log_path: Path) -> None:
     deadline = time.monotonic() + STARTUP_SECONDS
-    while process.poll() is None:
-        if time.monotonic() > deadline:
-            raise RuntimeError(f"Server not ready after {STARTUP_SECONDS} seconds")
-        try:
-            with urlopen(f"{BASE_URL}/models", timeout=POLL_SECONDS):  # noqa: S310
+    with Console(file=sys.__stdout__).status("server loading", spinner="simpleDots"):
+        while process.poll() is None:
+            if time.monotonic() > deadline:
+                raise RuntimeError(f"Server not ready after {STARTUP_SECONDS} seconds")
+            with suppress(OSError), urlopen(f"{BASE_URL}/models", timeout=POLL_SECONDS):  # noqa: S310
                 return
-        except OSError:
-            logger.info("server loading")
-        time.sleep(POLL_SECONDS)
+            time.sleep(POLL_SECONDS)
     tail = "\n".join(log_path.read_text().splitlines()[-20:])
     raise RuntimeError(f"Server exited with code {process.returncode}:\n{tail}")
 
@@ -112,6 +112,10 @@ def _build_vllm_command(*, store: Store) -> list[str]:
         "half",
         "--kv-cache-dtype",
         store.kv,
+        "--cpu-offload-gb",
+        "0",
+        "--offload-group-size",
+        "0",
         "--max-model-len",
         str(store.context),
         "--max-num-seqs",

@@ -55,7 +55,7 @@ def prepare_run(*, config: Config) -> Store:
 
     settings = {
         "backend": backend,
-        "gpu": store.gpu,
+        "gpu": store.gpu.value,
         "model": store.model,
         "context": store.context,
         "slots": store.slots,

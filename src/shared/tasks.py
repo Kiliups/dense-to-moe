@@ -67,7 +67,7 @@ class TaskRunner(ABC):
         results += [{"task": task, "status": "skipped"} for task in self._skipped_tasks]
         path = get_store().run_dir / "results.json"
         path.write_text(json.dumps(results, indent=2))
-        table = Table("Task", "Status", "Samples", "Scores", "Tokens", "Error", title="Results")
+        table = Table("Task", "Status", "Samples", "Scores", "Tokens", title="Results")
         for result in results:
             scores = result.get("scores", {})
             table.add_row(
@@ -76,7 +76,6 @@ class TaskRunner(ABC):
                 result.get("samples"),
                 "\n".join(f"{name}: {value:.3f}" for name, value in scores.items()),
                 str(result.get("tokens", "")),
-                result.get("error"),
             )
         Console().print(table)
         logger.info("results: %s", path)

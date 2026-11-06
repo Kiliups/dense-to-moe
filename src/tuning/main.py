@@ -4,9 +4,12 @@ import os
 import time
 from itertools import product
 from pathlib import Path
+from typing import Any
 from urllib.request import Request, urlopen
 
 from openai import AsyncOpenAI, OpenAIError
+from rich.console import Console
+from rich.table import Table
 
 from shared.server import BASE_URL, MODEL_NAME, PORT, serve_model
 from shared.store import init_store
@@ -23,7 +26,7 @@ def main() -> None:
     for backend, options in tuning["backends"].items():
         for values in product(*options.values()):
             candidate = dict(zip(options, values, strict=True))
-            logger.info("%s: %s", backend, candidate)
+            logger.info("%s: %s", backend, _describe(values=candidate))
             _, gpu, profile = load_profile(backend=backend)
             config = profile | candidate
             run_dir = store.run_dir / "_".join(map(str, [backend, *values]))
@@ -38,16 +41,31 @@ def main() -> None:
 
             try:
                 with serve_model():
-                    result |= asyncio.run(_measure(slots=run.slots, tuning=tuning))
+                    measured = asyncio.run(_measure(slots=run.slots, tuning=tuning))
             # A configuration that does not fit on the GPU is a result, not a reason to stop.
             except (RuntimeError, OSError, OpenAIError) as error:
                 result["error"] = str(error)
+                logger.error("failed: %s, see %s", type(error).__name__, run_dir / "server.log")
+            else:
+                result |= measured
+                logger.info("%s", _describe(values=measured))
 
-            logger.info("result: %s", result)
             results.append(result)
             results.sort(key=lambda result: -result["tps"])
             (store.run_dir / "results.json").write_text(json.dumps(results, indent=2))
-    logger.info("best: %s", results[0])
+    _print_results(results=results)
+
+
+def _describe(*, values: dict[str, Any]) -> str:
+    return " ".join(f"{name}={value}" for name, value in values.items())
+
+
+def _print_results(*, results: list[dict[str, Any]]) -> None:
+    columns = [name for name in results[0] if name != "error"]
+    table = Table(*columns, title="Results, best first")
+    for result in results:
+        table.add_row(*(str(result.get(column, "")) for column in columns))
+    Console().print(table)
 
 
 async def _measure(*, slots: int, tuning: dict[str, int]) -> dict[str, float]:
