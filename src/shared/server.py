@@ -25,8 +25,6 @@ V100_ARGS = [
     "FLASH_ATTN_V100",
     "--max-num-batched-tokens",
     "8192",
-    "--gpu-memory-utilization",
-    "0.95",
     "--block-size",
     "2048",
     "--mamba-block-size",
@@ -94,7 +92,7 @@ def _wait_for_server(*, process: subprocess.Popen[bytes], log_path: Path) -> Non
             with urlopen(f"{BASE_URL}/models", timeout=POLL_SECONDS):  # noqa: S310
                 return
         except OSError:
-            logger.info("server loading: %s", log_path.read_text().splitlines()[-1:])
+            logger.info("server loading")
         time.sleep(POLL_SECONDS)
     tail = "\n".join(log_path.read_text().splitlines()[-20:])
     raise RuntimeError(f"Server exited with code {process.returncode}:\n{tail}")
