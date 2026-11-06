@@ -14,6 +14,7 @@ from rich.table import Table
 from shared.store import Store, init_store
 
 logger = logging.getLogger("dense_to_moe")
+LOG_TIME_FORMAT = "%H:%M:%S"
 
 
 class Config(Enum):
@@ -45,7 +46,13 @@ def prepare_run(*, config: Config) -> Store:
     sys.stdout = cast("Any", Tee(stream=sys.stdout, file=console_log))
     sys.stderr = cast("Any", Tee(stream=sys.stderr, file=console_log))
     logger.addHandler(
-        RichHandler(rich_tracebacks=True, show_path=False, log_time_format="%H:%M:%S")
+        RichHandler(
+            rich_tracebacks=True,
+            show_path=False,
+            show_level=False,
+            omit_repeated_times=False,
+            log_time_format=LOG_TIME_FORMAT,
+        )
     )
     logger.setLevel(logging.INFO)
     logger.propagate = False

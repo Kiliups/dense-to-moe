@@ -12,9 +12,10 @@ from urllib.request import urlopen
 
 from huggingface_hub import snapshot_download
 from rich.console import Console
+from rich.live import Live
 
 from shared.store import GPU, Backend, Store, get_store
-from shared.utils import logger
+from shared.utils import LOG_TIME_FORMAT, logger
 
 MODEL_NAME = "qwen3.8-27b"
 PORT = 8000
@@ -35,6 +36,9 @@ V100_ARGS = [
     "align",
     "--limit-mm-per-prompt",
     json.dumps({"image": 0, "video": 0}),
+    # INT4 checkpoints need this opt-in kernel, because the default one requires a newer GPU.
+    "--kernel-config",
+    json.dumps({"layer_execution": {"compressed_tensors_turbomind": True}}),
 ]
 H100_ARGS = ["--language-model-only"]
 
@@ -57,6 +61,8 @@ def serve_model() -> Iterator[None]:
     store = get_store()
     logger.info("downloading model")
     _download_model(store=store)
+    # The download bar leaves its line open, which would swallow the next log line.
+    sys.stderr.write("\n")
     command = (
         _build_vllm_command(store=store)
         if store.backend is Backend.VLLM
@@ -87,7 +93,13 @@ def _stop_server(*, process: subprocess.Popen[bytes]) -> None:
 
 def _wait_for_server(*, process: subprocess.Popen[bytes], log_path: Path) -> None:
     deadline = time.monotonic() + STARTUP_SECONDS
-    with Console(file=sys.__stdout__).status("server loading", spinner="simpleDots"):
+    started = time.strftime(LOG_TIME_FORMAT)
+
+    def status() -> str:
+        return f"{started} server loading{'.' * (int(time.monotonic() * 2) % 4)}"
+
+    console = Console(file=sys.__stdout__)
+    with Live(get_renderable=status, console=console, transient=True, refresh_per_second=4):
         while process.poll() is None:
             if time.monotonic() > deadline:
                 raise RuntimeError(f"Server not ready after {STARTUP_SECONDS} seconds")
