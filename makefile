@@ -14,7 +14,7 @@ LABEL := project=dense-to-moe
 # Inspect Ai sandboxes
 SANDBOX := name=^/?inspect-
 
-.PHONY: build run benchmark calibration tuning clean-containers clean
+.PHONY: build run benchmark calibration tuning fix-permissions clean-containers clean
 
 build:
 	docker compose build
@@ -32,6 +32,11 @@ calibration:
 
 tuning:
 	@$(MAKE) --no-print-directory run CMD="python -m tuning.main"
+
+# Takes over files from when the container ran as root. This walks the whole
+# share, so run it once per server rather than on every start.
+fix-permissions:
+	docker compose run --rm --user 0 app chown -R $(APP_UID):$(APP_GID) /app/logs /app/data /home/app/.cache
 
 clean-containers:
 	docker ps -aq --filter 'label=$(LABEL)' | xargs -r docker rm -f
