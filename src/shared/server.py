@@ -4,6 +4,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
@@ -74,7 +75,15 @@ def serve_model() -> Iterator[None]:
     log_path = store.run_dir / "server.log"
     logger.info("server output: %s", log_path)
     with log_path.open("w") as log:
-        process = subprocess.Popen(command, stdout=log, stderr=log, start_new_session=True)
+        # TileLang writes its NVRTC precompiled header to the working directory,
+        # which is read-only for the container user.
+        process = subprocess.Popen(
+            command,
+            stdout=log,
+            stderr=log,
+            cwd=tempfile.gettempdir(),
+            start_new_session=True,
+        )
     try:
         _wait_for_server(process=process, log_path=log_path)
         yield
@@ -143,7 +152,11 @@ def _build_vllm_command(*, store: Store) -> list[str]:
     if store.p_min is not None:
         command += ["--override-generation-config", json.dumps({"min_p": store.p_min})]
     if store.mtp is not None:
-        speculative = {"method": "mtp", "num_speculative_tokens": store.mtp}
+        speculative = {
+            "method": "mtp",
+            "num_speculative_tokens": store.mtp,
+            "kv_cache_dtype": store.kv,
+        }
         command += ["--speculative-config", json.dumps(speculative)]
     return command
 
@@ -180,5 +193,14 @@ def _build_llama_command(*, store: Store) -> list[str]:
     if store.p_min is not None:
         command += ["--min-p", str(store.p_min)]
     if store.mtp is not None:
-        command += ["--spec-type", "draft-mtp", "--spec-draft-n-max", str(store.mtp)]
+        command += [
+            "--spec-type",
+            "draft-mtp",
+            "--spec-draft-n-max",
+            str(store.mtp),
+            "-ctkd",
+            store.kv,
+            "-ctvd",
+            store.kv,
+        ]
     return command
