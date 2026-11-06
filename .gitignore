@@ -3,3 +3,8 @@
 __pycache__/
 *.py[cod]
 dist/
+.cache/
+.env
+data/
+logs/
+docs/

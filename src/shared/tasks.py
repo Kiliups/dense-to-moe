@@ -1,0 +1,101 @@
+import json
+from abc import ABC, abstractmethod
+from collections.abc import Callable
+from typing import Any
+
+from inspect_ai import Task
+from inspect_ai import eval as inspect_eval
+from inspect_ai.log import EvalLog, EvalResults
+from rich.console import Console
+from rich.table import Table
+
+from shared.server import BASE_URL, MODEL_NAME, serve_model
+from shared.store import get_store
+from shared.utils import logger
+
+CLIENT_TIMEOUT = 3 * 60 * 60
+
+
+class TaskRunner(ABC):
+    _prepared_tasks: list[Task]
+    _skipped_tasks: list[str]
+
+    @abstractmethod
+    def _tasks(self) -> list[Callable[[], Task]]:
+        """Return functions that build the tasks this suite runs."""
+
+    def execute(self) -> None:
+        logger.info("[1/3] preparing tasks")
+        self.prepare_tasks()
+        logger.info("[2/3] starting server")
+        with serve_model():
+            logger.info("[3/3] running tasks")
+            logs = self.run()
+        if not self.report(logs=logs):
+            raise SystemExit(1)
+
+    def prepare_tasks(self) -> None:
+        self._prepared_tasks = []
+        self._skipped_tasks = []
+        for build in self._tasks():
+            logger.info(f"preparing: {build.__name__}")
+            try:
+                self._prepared_tasks.append(build())
+            except Exception:  # noqa: BLE001
+                logger.exception("skipping task %s: failed to build", build.__name__)
+                self._skipped_tasks.append(build.__name__)
+
+    def run(self) -> list[EvalLog]:
+        if not self._prepared_tasks:
+            raise RuntimeError("No tasks left to run; all of them failed to build")
+        store = get_store()
+        return inspect_eval(
+            self._prepared_tasks,
+            model=f"openai-api/local/{MODEL_NAME}",
+            model_base_url=BASE_URL,
+            model_args={"api_key": "local", "client_timeout": CLIENT_TIMEOUT},
+            retry_on_error=1,
+            max_tasks=store.slots,
+            max_samples=1,
+            max_connections=store.slots,
+            log_dir=str(store.run_dir / "logs"),
+        )
+
+    def report(self, *, logs: list[EvalLog]) -> bool:
+        results = [_summarize(log=log) for log in logs]
+        results += [{"task": task, "status": "skipped"} for task in self._skipped_tasks]
+        path = get_store().run_dir / "results.json"
+        path.write_text(json.dumps(results, indent=2))
+        table = Table("Task", "Status", "Samples", "Scores", "Tokens", "Error", title="Results")
+        for result in results:
+            scores = result.get("scores", {})
+            table.add_row(
+                result["task"],
+                result["status"],
+                result.get("samples"),
+                "\n".join(f"{name}: {value:.3f}" for name, value in scores.items()),
+                str(result.get("tokens", "")),
+                result.get("error"),
+            )
+        Console().print(table)
+        logger.info("results: %s", path)
+        return all(result["status"] == "success" for result in results)
+
+
+def _summarize(*, log: EvalLog) -> dict[str, Any]:
+    results = log.results or EvalResults()
+    return {
+        "task": log.eval.task,
+        "status": log.status,
+        "samples": f"{results.completed_samples}/{results.total_samples}",
+        "scores": {
+            f"{score.name}/{name}": metric.value
+            for score in results.scores
+            for name, metric in score.metrics.items()
+        },
+        "tokens": sum(usage.total_tokens for usage in log.stats.model_usage.values()),
+        "started_at": log.stats.started_at,
+        "completed_at": log.stats.completed_at,
+        "error": log.error.message if log.error else None,
+        "log": log.location,
+    }

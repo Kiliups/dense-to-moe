@@ -1,0 +1,170 @@
+import json
+import os
+import signal
+import socket
+import subprocess
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
+from pathlib import Path
+from urllib.request import urlopen
+
+from huggingface_hub import snapshot_download
+
+from shared.store import GPU, Backend, Store, get_store
+from shared.utils import logger
+
+MODEL_NAME = "qwen3.8-27b"
+PORT = 8000
+BASE_URL = f"http://localhost:{PORT}/v1"
+POLL_SECONDS = 30
+STARTUP_SECONDS = 1 * 60 * 60
+
+V100_ARGS = [
+    "--attention-backend",
+    "FLASH_ATTN_V100",
+    "--max-num-batched-tokens",
+    "8192",
+    "--gpu-memory-utilization",
+    "0.95",
+    "--block-size",
+    "2048",
+    "--mamba-block-size",
+    "8192",
+    "--mamba-cache-mode",
+    "align",
+    "--limit-mm-per-prompt",
+    json.dumps({"image": 0, "video": 0}),
+]
+H100_ARGS = ["--language-model-only"]
+
+
+def _download_model(*, store: Store) -> None:
+    match store.backend:
+        case Backend.VLLM:
+            snapshot_download(store.model)
+        case Backend.LLAMA:
+            # llama-server reads this same cache, but the repo holds every quantization.
+            repo, quantization = store.model.split(":")
+            patterns = [f"*{quantization}*.gguf"]
+            if store.mtp is not None:
+                patterns.append("*mtp-*.gguf")
+            snapshot_download(repo, allow_patterns=patterns)
+
+
+@contextmanager
+def serve_model() -> Iterator[None]:
+    store = get_store()
+    logger.info("downloading model")
+    _download_model(store=store)
+    command = (
+        _build_vllm_command(store=store)
+        if store.backend is Backend.VLLM
+        else _build_llama_command(store=store)
+    )
+    with socket.socket() as sock:
+        if sock.connect_ex(("localhost", PORT)) == 0:
+            raise RuntimeError(f"Port {PORT} is already in use")
+    log_path = store.run_dir / "server.log"
+    logger.info("server output: %s", log_path)
+    with log_path.open("w") as log:
+        process = subprocess.Popen(command, stdout=log, stderr=log, start_new_session=True)
+    try:
+        _wait_for_server(process=process, log_path=log_path)
+        yield
+    finally:
+        _stop_server(process=process)
+
+
+def _stop_server(*, process: subprocess.Popen[bytes]) -> None:
+    with suppress(ProcessLookupError, subprocess.TimeoutExpired):
+        os.killpg(process.pid, signal.SIGTERM)
+        process.wait(timeout=POLL_SECONDS)
+    with suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGKILL)
+    process.wait()
+
+
+def _wait_for_server(*, process: subprocess.Popen[bytes], log_path: Path) -> None:
+    deadline = time.monotonic() + STARTUP_SECONDS
+    while process.poll() is None:
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"Server not ready after {STARTUP_SECONDS} seconds")
+        try:
+            with urlopen(f"{BASE_URL}/models", timeout=POLL_SECONDS):  # noqa: S310
+                return
+        except OSError:
+            logger.info("server loading: %s", log_path.read_text().splitlines()[-1:])
+        time.sleep(POLL_SECONDS)
+    tail = "\n".join(log_path.read_text().splitlines()[-20:])
+    raise RuntimeError(f"Server exited with code {process.returncode}:\n{tail}")
+
+
+def _build_vllm_command(*, store: Store) -> list[str]:
+    command = [
+        "vllm",
+        "serve",
+        store.model,
+        "--served-model-name",
+        MODEL_NAME,
+        "--port",
+        str(PORT),
+        # The V100 has no BF16, so both GPUs use FP16 to stay comparable.
+        "--dtype",
+        "half",
+        "--kv-cache-dtype",
+        store.kv,
+        "--max-model-len",
+        str(store.context),
+        "--max-num-seqs",
+        str(store.slots),
+        "--reasoning-parser",
+        "qwen3",
+        "--enable-auto-tool-choice",
+        "--tool-call-parser",
+        "qwen3_coder",
+        "--trust-remote-code",
+    ]
+    command += V100_ARGS if store.gpu is GPU.V100 else H100_ARGS
+    if store.p_min is not None:
+        command += ["--override-generation-config", json.dumps({"min_p": store.p_min})]
+    if store.mtp is not None:
+        speculative = {"method": "mtp", "num_speculative_tokens": store.mtp}
+        command += ["--speculative-config", json.dumps(speculative)]
+    return command
+
+
+def _build_llama_command(*, store: Store) -> list[str]:
+    command = [
+        "llama-server",
+        "-hf",
+        store.model,
+        "--alias",
+        MODEL_NAME,
+        "--port",
+        str(PORT),
+        "-ngl",
+        "all",
+        "-fa",
+        "on",
+        "--kv-unified-per-slot",
+        str(store.context),
+        "-np",
+        str(store.slots),
+        "-ctk",
+        store.kv,
+        "-ctv",
+        store.kv,
+        "--no-mmproj",
+        "--temp",
+        "1.0",
+        "--top-p",
+        "0.95",
+        "--top-k",
+        "20",
+    ]
+    if store.p_min is not None:
+        command += ["--min-p", str(store.p_min)]
+    if store.mtp is not None:
+        command += ["--spec-type", "draft-mtp", "--spec-draft-n-max", str(store.mtp)]
+    return command

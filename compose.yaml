@@ -1,0 +1,25 @@
+services:
+  app:
+    image: dense-to-moe:${GPU:?set GPU=v100 or GPU=h100, or use make}
+    build:
+      context: .
+      args:
+        GPU: ${GPU}
+      labels:
+        - project=dense-to-moe
+    labels:
+      - project=dense-to-moe
+    environment:
+      - HF_TOKEN=${HF_TOKEN:-}
+    gpus: all
+    network_mode: host
+    # vLLM keeps KV history and all-reduce buffers in shared, pinned memory.
+    ipc: host
+    ulimits:
+      memlock: -1
+    volumes:
+      - ${STORAGE_DIR:-.}/logs:/app/logs
+      - ${STORAGE_DIR:-.}/data:/app/data
+      - ${STORAGE_DIR:-.}/.cache/${GPU}:/root/.cache
+      - ${STORAGE_DIR:-.}/.cache/huggingface:/root/.cache/huggingface
+      - /var/run/docker.sock:/var/run/docker.sock
