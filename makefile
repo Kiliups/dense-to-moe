@@ -1,5 +1,10 @@
 export GPU ?= $(shell nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -1 | grep -oiE 'v100|h100' | tr A-Z a-z)
 CMD ?= bash
+-include .env
+STORAGE_DIR ?= .
+export APP_UID := $(shell id -u)
+export APP_GID := $(shell id -g)
+export DOCKER_GID := $(shell stat -c %g /var/run/docker.sock)
 
 ifeq ($(GPU),)
 $(error No supported GPU detected; set GPU=v100 or GPU=h100)
@@ -15,6 +20,7 @@ build:
 	docker compose build
 
 run: build
+	@mkdir -p $(addprefix $(STORAGE_DIR)/,logs data .cache/$(GPU) .cache/huggingface)
 	@trap : INT; docker compose run --rm app $(CMD); status=$$?; trap '' INT; \
 	$(MAKE) clean-containers; exit $$status
 

@@ -11,6 +11,10 @@ services:
       - project=dense-to-moe
     environment:
       - HF_TOKEN=${HF_TOKEN:-}
+    user: ${APP_UID:?use make}:${APP_GID:?use make}
+    # Inspect starts sandboxes through the host's Docker socket.
+    group_add:
+      - ${DOCKER_GID:?use make}
     gpus: all
     network_mode: host
     # vLLM keeps KV history and all-reduce buffers in shared, pinned memory.
@@ -20,6 +24,6 @@ services:
     volumes:
       - ${STORAGE_DIR:-.}/logs:/app/logs
       - ${STORAGE_DIR:-.}/data:/app/data
-      - ${STORAGE_DIR:-.}/.cache/${GPU}:/root/.cache
-      - ${STORAGE_DIR:-.}/.cache/huggingface:/root/.cache/huggingface
+      - ${STORAGE_DIR:-.}/.cache/${GPU}:/home/app/.cache
+      - ${STORAGE_DIR:-.}/.cache/huggingface:/home/app/.cache/huggingface
       - /var/run/docker.sock:/var/run/docker.sock

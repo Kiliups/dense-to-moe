@@ -21,6 +21,10 @@ COPY --from=ghcr.io/astral-sh/uv:0.13.5 /uv /usr/local/bin/uv
 COPY --from=docker:29.9.3-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker:29.9.3-cli /usr/local/libexec/docker/cli-plugins /usr/local/libexec/docker/cli-plugins
 
+RUN mkdir -p /home/app && chmod 777 /home/app
+ENV HOME=/home/app
+ENV USER=app
+
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev --no-cache --extra "$GPU"
@@ -35,9 +39,9 @@ ENV FORCE_COLOR=1
 
 # Kernels compile at first start, because there is no GPU during the build.
 # These caches default to outside ~/.cache, which compose keeps per image.
-ENV TILELANG_CACHE_DIR=/root/.cache/tilelang
-ENV TORCHINDUCTOR_CACHE_DIR=/root/.cache/inductor
-ENV TRITON_CACHE_DIR=/root/.cache/triton
+ENV TILELANG_CACHE_DIR=/home/app/.cache/tilelang
+ENV TORCHINDUCTOR_CACHE_DIR=/home/app/.cache/inductor
+ENV TRITON_CACHE_DIR=/home/app/.cache/triton
 
 # The NVIDIA entrypoint only prints a banner.
 ENTRYPOINT []
