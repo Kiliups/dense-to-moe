@@ -28,7 +28,7 @@ build:
 	docker compose build
 
 run: build
-	@mkdir -p $(addprefix $(STORAGE_DIR)/,logs data .cache/$(GPU) .cache/huggingface)
+	@mkdir -p $(addprefix $(STORAGE_DIR)/,logs data .cache/huggingface) $(GPU_CACHE_DIR)
 	@trap : INT; docker compose run --rm app $(CMD); status=$$?; trap '' INT; \
 	$(MAKE) clean-containers; exit $$status
 

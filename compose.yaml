@@ -24,6 +24,6 @@ services:
     volumes:
       - ${STORAGE_DIR:-.}/logs:/app/logs
       - ${STORAGE_DIR:-.}/data:/app/data
-      - ${STORAGE_DIR:-.}/.cache/${GPU}:/home/app/.cache
+      - ${GPU_CACHE_DIR:?set GPU_CACHE_DIR in .env}:/home/app/.cache
       - ${STORAGE_DIR:-.}/.cache/huggingface:/home/app/.cache/huggingface
       - /var/run/docker.sock:/var/run/docker.sock
