@@ -1,3 +1,4 @@
+import asyncio
 import random
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -5,23 +6,35 @@ from pathlib import Path
 
 from datasets import load_dataset
 from huggingface_hub import HfApi, snapshot_download
-from inspect_ai import Task
+from inspect_ai import Task, task_with
+from inspect_ai.agent import react
 from inspect_ai.dataset import Sample
+from inspect_ai.model import CompactionEdit
 from inspect_ai.solver import generate
+from inspect_ai.tool import bash, python, update_plan
+from inspect_harbor import gpqa_diamond, harbor, swe_bench_swe_smith
+from inspect_harbor._harbor.hub import resolve_hub_dataset
 
 from shared.tasks import TaskRunner
 from shared.utils import Config, load_module_config
 
+SWE_SMITH = "swe-bench/swe-smith@latest"
 TERMINAL_LEGO = "PrimeIntellect/Terminal-Lego-15k"
+# Any GPQA task, since they all share one environment.
+GPQA_TASK = "gpqa-diamond/0"
+TERMINAL_LEGO_DIR = Path.home() / ".cache/huggingface/terminal-lego"
 
 
 @dataclass(frozen=True)
 class CalibrationConfig:
-    samples: int
+    samples: dict[str, int]
     seed: int
 
 
 class Calibration(TaskRunner):
+    # The capture replays the raw requests.
+    _log_model_api = True
+
     def __init__(self) -> None:
         self._config = CalibrationConfig(**load_module_config(config=Config.CALIBRATION))
 
@@ -29,28 +42,44 @@ class Calibration(TaskRunner):
         return [self._open_science, self._swe_smith, self._terminal_lego]
 
     def _open_science(self) -> Task:
-        return self._hf_task(path="nvidia/OpenScience", name="OS-Q3-235B-4", field="input")
+        task = self._hf_task(
+            path="nvidia/OpenScience",
+            name="OS-Q3-235B-4",
+            field="input",
+            samples=self._config.samples["open_science"],
+        )
+        # GPQA runs as a Harbor task, so this uses the same agent, tools and environment.
+        agent = react(
+            tools=[bash(timeout=300), python(timeout=300), update_plan()],
+            compaction=CompactionEdit(),
+        )
+        sandbox = gpqa_diamond(dataset_task_names=[GPQA_TASK]).dataset[0].sandbox
+        return task_with(task, solver=agent, sandbox=sandbox)
 
     def _swe_smith(self) -> Task:
-        return self._hf_task(path="SWE-bench/SWE-smith", field="problem_statement")
+        # Listing the hub dataset is cheap, so only the chosen tasks get downloaded.
+        metadata = asyncio.run(resolve_hub_dataset(SWE_SMITH))
+        chosen = self._choose(names=[ref.slug for ref in metadata.task_refs], task="swe_smith")
+        return task_with(swe_bench_swe_smith(dataset_task_names=chosen), name="swe_smith")
 
     def _terminal_lego(self) -> Task:
         entries = HfApi().list_repo_tree(TERMINAL_LEGO, repo_type="dataset")
         task_dirs = [entry.path for entry in entries if entry.path.startswith("task_")]
-        chosen = random.Random(self._config.seed).sample(task_dirs, self._config.samples)  # noqa: S311
+        chosen = self._choose(names=task_dirs, task="terminal_lego")
+        # The tasks are Harbor tasks, so they run in their own environment like the benchmark.
         root = snapshot_download(
             TERMINAL_LEGO,
             repo_type="dataset",
-            allow_patterns=[f"{task_dir}/instruction.md" for task_dir in chosen],
+            allow_patterns=[f"{task_dir}/*" for task_dir in chosen],
+            local_dir=TERMINAL_LEGO_DIR,
         )
-        samples = [
-            Sample(id=task_dir, input=(Path(root) / task_dir / "instruction.md").read_text())
-            for task_dir in chosen
-        ]
-        return Task(name="terminal_lego", dataset=samples, solver=generate())
+        return task_with(harbor(path=root, dataset_task_names=chosen), name="terminal_lego")
 
-    def _hf_task(self, *, path: str, field: str, name: str | None = None) -> Task:
+    def _choose(self, *, names: list[str], task: str) -> list[str]:
+        return random.Random(self._config.seed).sample(names, self._config.samples[task])  # noqa: S311
+
+    def _hf_task(self, *, path: str, field: str, samples: int, name: str | None = None) -> Task:
         rows = load_dataset(path, name, split="train").filter(bool, input_columns=field)
-        prompts = rows.shuffle(seed=self._config.seed).select(range(self._config.samples))[field]
-        samples = [Sample(input=prompt) for prompt in prompts]
-        return Task(name=path.split("/")[1], dataset=samples, solver=generate())
+        prompts = rows.shuffle(seed=self._config.seed).select(range(samples))[field]
+        dataset = [Sample(input=prompt) for prompt in prompts]
+        return Task(name=path.split("/")[1], dataset=dataset, solver=generate())
