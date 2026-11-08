@@ -49,6 +49,8 @@ V100_ARGS = [
     "--kernel-config",
     json.dumps({"layer_execution": {"compressed_tensors_turbomind": True}}),
 ]
+# FlashAttention 3 needs BF16 output with an FP8 KV cache, but the runs stay in FP16.
+H100_ARGS = ["--attention-backend", "FLASHINFER"]
 
 
 def _download_model(*, store: Store) -> None:
@@ -64,7 +66,6 @@ def _download_model(*, store: Store) -> None:
         logger.info("downloading model")
         snapshot_download(repo, allow_patterns=patterns)
         sys.stderr.write("\n")
-        
 
 
 @contextmanager
@@ -154,8 +155,7 @@ def _build_vllm_command(*, store: Store) -> list[str]:
         "--trust-remote-code",
         "--language-model-only",
     ]
-    if store.gpu is GPU.V100:
-        command += V100_ARGS
+    command += V100_ARGS if store.gpu is GPU.V100 else H100_ARGS
     command += ["--override-generation-config", json.dumps({"min_p": store.min_p})]
     if store.mtp is not None:
         speculative = {
