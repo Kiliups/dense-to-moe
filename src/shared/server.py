@@ -31,8 +31,9 @@ V100_ARGS = [
     # The prefill and cache settings follow the 1Cat release profile.
     "--max-num-batched-tokens",
     "4096",
+    # Leaves some headroom for long prefill, while MTP still fits with the full context.
     "--gpu-memory-utilization",
-    "0.85",
+    "0.9",
     "--mixed-prefill-step-latency-ms",
     "0",
     "--block-size",
@@ -71,13 +72,13 @@ def _download_model(*, store: Store) -> None:
 
 
 @contextmanager
-def serve_model() -> Iterator[None]:
+def serve_model(*, pool: int | None = None) -> Iterator[None]:
     store = get_store()
     _download_model(store=store)
     command = (
         _build_vllm_command(store=store)
         if store.backend is Backend.VLLM
-        else _build_llama_command(store=store)
+        else _build_llama_command(store=store, pool=pool)
     )
     with socket.socket() as sock:
         if sock.connect_ex(("localhost", PORT)) == 0:
@@ -165,11 +166,14 @@ def _build_vllm_command(*, store: Store) -> list[str]:
             "num_speculative_tokens": store.mtp,
             "kv_cache_dtype": store.kv,
         }
+        if store.gpu is GPU.V100:
+            # The drafter's CUDA graphs would take the memory that its full-context KV cache needs.
+            speculative["enforce_eager"] = True
         command += ["--speculative-config", json.dumps(speculative)]
     return command
 
 
-def _build_llama_command(*, store: Store) -> list[str]:
+def _build_llama_command(*, store: Store, pool: int | None) -> list[str]:
     command = [
         "llama-server",
         "-hf",
@@ -202,6 +206,9 @@ def _build_llama_command(*, store: Store) -> list[str]:
         "--min-p",
         str(store.min_p),
     ]
+    # Sizes the shared KV cache, which otherwise holds the full context for every slot.
+    if pool is not None:
+        command += ["-c", str(pool)]
     if store.mtp is not None:
         command += [
             "--spec-type",

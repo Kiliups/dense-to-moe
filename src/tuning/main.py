@@ -46,6 +46,9 @@ def main() -> None:
     results: list[dict[str, Any]] = []
     options = {name: tuning[name] for name in ("context", "mtp")}
     slot_counts = sorted(tuning["slots"])
+    # Like vLLM, llama.cpp shares one KV cache that only has to hold the filled contexts,
+    # with one more as headroom for speculative tokens.
+    pool = (slot_counts[-1] + 1) * tuning["filled_context"]
     for backend in (Backend(name).value for name in tuning["backends"]):
         for values in product(*options.values()):
             candidate = dict(zip(options, values, strict=True))
@@ -63,7 +66,7 @@ def main() -> None:
             pending = list(slot_counts)
             offset = 0
             try:
-                with serve_model():
+                with serve_model(pool=pool):
                     while pending:
                         slots = pending[0]
                         measured = asyncio.run(
@@ -99,7 +102,9 @@ def _find_out_of_memory(*, log_path: Path) -> str | None:
     if not log_path.exists():
         return None
     lines = log_path.read_text(errors="replace").splitlines()
-    return next((line.strip() for line in lines if OUT_OF_MEMORY_PATTERN.search(line)), None)
+    return next(
+        (line.strip() for line in reversed(lines) if OUT_OF_MEMORY_PATTERN.search(line)), None
+    )
 
 
 def _describe(*, values: dict[str, Any]) -> str:
