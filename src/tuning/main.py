@@ -43,6 +43,7 @@ class Run:
 def main() -> None:
     store = prepare_run(config=Config.TUNING)
     tuning = load_module_config(config=Config.TUNING)
+    tuning |= tuning[store.gpu.value]
     results: list[dict[str, Any]] = []
     options = {name: tuning[name] for name in ("context", "mtp")}
     slot_counts = sorted(tuning["slots"])

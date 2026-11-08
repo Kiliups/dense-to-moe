@@ -38,7 +38,8 @@ class Tee:
 
 
 def prepare_run(*, config: Config) -> Store:
-    run_dir = Path(f"logs/{config.value}/{datetime.now(UTC):%Y-%m-%dT%H-%M-%S}")
+    backend, gpu, merged = load_profile()
+    run_dir = Path(f"logs/{config.value}/{gpu}/{datetime.now(UTC):%Y-%m-%dT%H-%M-%S}")
     run_dir.mkdir(parents=True)
 
     console_log = (run_dir / "console.log").open("w")
@@ -50,7 +51,6 @@ def prepare_run(*, config: Config) -> Store:
     logger.setLevel(logging.INFO)
     logger.propagate = False
 
-    backend, gpu, merged = load_profile()
     store = init_store(run_dir=run_dir, gpu=gpu, backend=backend, config=merged)
 
     settings = {

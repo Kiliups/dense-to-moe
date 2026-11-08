@@ -2,8 +2,14 @@
 filled_context = 65536
 generated_tokens = 2048
 
-# Each combination runs once per backend. Contexts are per slot, an mtp of 0 disables it.
+[v100]
 backends = ["vllm", "llama"]
-slots = [1, 2]
+slots = [1, 2, 4]
 context = [163840]
 mtp = [0, 2, 4]
+
+[h100]
+backends = ["vllm"]
+slots = [16]
+context = [163840]
+mtp = [2, 3]

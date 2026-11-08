@@ -20,6 +20,8 @@ CLIENT_TIMEOUT = 3 * 60 * 60
 class TaskRunner(ABC):
     _prepared_tasks: list[Task]
     _skipped_tasks: list[str]
+    # Inspect's default logs only the first few raw model calls.
+    _log_model_api: bool | None = None
 
     @abstractmethod
     def _tasks(self) -> list[Callable[[], Task]]:
@@ -59,6 +61,7 @@ class TaskRunner(ABC):
             model_base_url=BASE_URL,
             model_args={"api_key": "local", "client_timeout": CLIENT_TIMEOUT},
             retry_on_error=1,
+            log_model_api=self._log_model_api,
             max_tasks=store.slots,
             max_samples=max_samples,
             max_connections=store.slots,
