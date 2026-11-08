@@ -14,7 +14,7 @@ from rich.console import Console
 from rich.table import Table
 
 from shared.server import BASE_URL, MODEL_NAME, PORT, serve_model
-from shared.store import init_store
+from shared.store import Store, init_store
 from shared.utils import Config, load_module_config, load_profile, logger, prepare_run
 
 CLIENT_TIMEOUT = 60 * 60
@@ -35,54 +35,64 @@ VLLM_DRAFTS = (
 
 @dataclass(frozen=True)
 class Run:
-    generated: int
-    first_token: float
-    # llama-server's own per-request timings, empty for vLLM.
+    # (arrival time, tokens generated so far) per chunk
+    progress: list[tuple[float, int]]
     timings: dict[str, Any]
 
 
 def main() -> None:
     store = prepare_run(config=Config.TUNING)
     tuning = load_module_config(config=Config.TUNING)
-    results = []
+    results: list[dict[str, Any]] = []
     for backend, options in tuning["backends"].items():
+        # One server with the most slots measures every slot count.
+        slot_counts = sorted(options.pop("slots"))
         for values in product(*options.values()):
             candidate = dict(zip(options, values, strict=True))
             logger.info("%s: %s", backend, _describe(values=candidate))
             _, gpu, profile = load_profile(backend=backend)
-            config = profile | candidate
+            config = profile | candidate | {"slots": slot_counts[-1]}
             run_dir = store.run_dir / "_".join(map(str, [backend, *values]))
             run_dir.mkdir()
-            run = init_store(
+            init_store(
                 run_dir=run_dir,
                 gpu=gpu,
                 backend=backend,
                 config=config | {"mtp": config.get("mtp") or None},
             )
-            result = {"backend": backend, **candidate, "status": "ok", "tps": 0}
-
+            pending = list(slot_counts)
+            offset = 0
             try:
                 with serve_model():
-                    measured = asyncio.run(
-                        _measure(backend=backend, slots=run.slots, tuning=tuning)
-                    )
+                    while pending:
+                        slots = pending[0]
+                        measured = asyncio.run(
+                            _measure(backend=backend, slots=slots, offset=offset, tuning=tuning)
+                        )
+                        logger.info("slots=%d %s", slots, _describe(values=measured))
+                        result = {"backend": backend, "slots": slots, **candidate, "status": "ok"}
+                        _record(store=store, results=results, result=result | measured)
+                        offset += 2 * slots
+                        pending.pop(0)
             # A configuration that does not fit on the GPU is a result, not a reason to stop.
             except (RuntimeError, OSError, OpenAIError) as error:
                 log_path = run_dir / "server.log"
                 if reason := _find_out_of_memory(log_path=log_path):
-                    result |= {"status": "out of memory", "error": reason}
+                    failure = {"status": "out of memory", "tps": 0, "error": reason}
                     logger.warning("out of memory: %s", reason)
                 else:
-                    result |= {"status": "failed", "error": str(error)}
+                    failure = {"status": "failed", "tps": 0, "error": str(error)}
                     logger.error("failed: %s, see %s", type(error).__name__, log_path)
-            else:
-                result |= measured
-                logger.info("%s", _describe(values=measured))
-
-            results.append(result)
-            results.sort(key=lambda result: -result["tps"])
-            (store.run_dir / "results.json").write_text(json.dumps(results, indent=2))
+                for slots in pending:
+                    result = {"backend": backend, "slots": slots, **candidate, **failure}
+                    _record(store=store, results=results, result=result)
     _print_results(results=results)
+
+
+def _record(*, store: Store, results: list[dict[str, Any]], result: dict[str, Any]) -> None:
+    results.append(result)
+    results.sort(key=lambda result: -result["tps"])
+    (store.run_dir / "results.json").write_text(json.dumps(results, indent=2))
 
 
 def _find_out_of_memory(*, log_path: Path) -> str | None:
@@ -104,14 +114,16 @@ def _print_results(*, results: list[dict[str, Any]]) -> None:
     Console().print(table)
 
 
-async def _measure(*, backend: str, slots: int, tuning: dict[str, int]) -> dict[str, Any]:
+async def _measure(
+    *, backend: str, slots: int, offset: int, tuning: dict[str, int]
+) -> dict[str, Any]:
     # Speculation depends on how predictable the text is, so the prompt must be realistic.
     sources = sorted(Path(os.__file__).parent.glob("*.py"))
     text = "".join(source.read_text() for source in sources)
     tokens = _tokenize(text=text[: tuning["filled_context"] * CHARS_PER_TOKEN])
     size = tuning["filled_context"] - tuning["generated_tokens"]
     # Shifted by a token, so that no request reuses another's prefix cache.
-    prompts = [tokens[offset : offset + size] for offset in range(2 * slots)]
+    prompts = [tokens[shift : shift + size] for shift in range(offset, offset + 2 * slots)]
     async with AsyncOpenAI(
         base_url=BASE_URL, api_key="local", timeout=CLIENT_TIMEOUT, max_retries=0
     ) as client:
@@ -123,24 +135,29 @@ async def _measure(*, backend: str, slots: int, tuning: dict[str, int]) -> dict[
             client=client, prompts=prompts[:slots], max_tokens=tuning["generated_tokens"]
         )
         end = time.perf_counter()
-    generated = sum(run.generated for run in runs)
-    first_tokens = [run.first_token for run in runs]
-    # Each phase is timed from when the first stream enters it until the last one leaves
-    # it, so the rates cover all streams however much they overlap.
+    generated = sum(run.progress[-1][1] for run in runs)
+    first = min(run.progress[0][0] for run in runs)
+    last_first = max(run.progress[0][0] for run in runs)
+    before_decode = sum(_generated_by(run=run, moment=last_first) for run in runs)
     measured = {
-        # Wall-clock throughput is the score: it combines prefill, decode and concurrency.
         "tps": _ratio(numerator=generated, denominator=end - start),
-        "prefill_tps": _ratio(numerator=slots * size, denominator=max(first_tokens) - start),
-        "decode_tps": _ratio(numerator=generated, denominator=end - min(first_tokens)),
+        "prefill_tps": _ratio(numerator=slots * size, denominator=last_first - start),
+        "decode_tps": _ratio(numerator=generated, denominator=end - first),
+        "decode_only_tps": _ratio(
+            numerator=generated - before_decode, denominator=end - last_first
+        ),
     }
     if drafts:
         accepted, drafted = (now - then for now, then in zip(_vllm_drafts(), drafts, strict=True))
     else:
-        # llama-server only reports the MTP drafts in each response's timings.
         accepted = sum(run.timings.get("draft_n_accepted", 0) for run in runs)
         drafted = sum(run.timings.get("draft_n", 0) for run in runs)
     measured["mtp_acceptance"] = _ratio(numerator=accepted, denominator=drafted)
     return measured
+
+
+def _generated_by(*, run: Run, moment: float) -> int:
+    return max((generated for at, generated in run.progress if at <= moment), default=0)
 
 
 def _ratio(*, numerator: float, denominator: float) -> float | None:
@@ -148,7 +165,6 @@ def _ratio(*, numerator: float, denominator: float) -> float | None:
 
 
 def _vllm_drafts() -> list[float]:
-    """Sum vLLM's accepted and drafted MTP tokens across their labels."""
     with urlopen(f"http://localhost:{PORT}/metrics") as response:
         lines = response.read().decode().splitlines()
     matches = [match for line in lines if (match := METRIC_PATTERN.match(line))]
@@ -164,22 +180,22 @@ async def _generate_all(
 
 
 async def _generate(*, client: AsyncOpenAI, prompt: list[int], max_tokens: int) -> Run:
-    first_token = 0.0
     generated = 0
+    progress: list[tuple[float, int]] = []
     timings: dict[str, Any] = {}
     stream = await client.completions.create(
         model=MODEL_NAME,
         prompt=prompt,
         max_tokens=max_tokens,
         stream=True,
-        stream_options={"include_usage": True},
+        stream_options={"include_usage": True, "continuous_usage_stats": True},
         extra_body={"ignore_eos": True},
     )
     async for chunk in stream:
-        first_token = first_token or time.perf_counter()
-        generated = chunk.usage.completion_tokens if chunk.usage else generated
+        generated = chunk.usage.completion_tokens if chunk.usage else generated + 1
+        progress.append((time.perf_counter(), generated))
         timings = (chunk.model_extra or {}).get("timings", timings)
-    return Run(generated=generated, first_token=first_token, timings=timings)
+    return Run(progress=progress, timings=timings)
 
 
 def _tokenize(*, text: str) -> list[int]:
