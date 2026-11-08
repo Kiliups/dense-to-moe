@@ -21,6 +21,8 @@ endif
 LABEL := project=dense-to-moe
 # Inspect Ai sandboxes
 SANDBOX := name=^/?inspect-
+# Images the task sandboxes build or pull, but not their base images such as python or ubuntu
+TASK_IMAGES := hb__* inspect-* terminal-lego/* alexgshaw/* public.ecr.aws/d3j8x8q7/* jyangballin/swesmith.* ghcr.io/laude-institute/t-bench/*
 
 .PHONY: build run benchmark calibration tuning logs ssh-logs fix-permissions clean-containers clean
 
@@ -59,7 +61,7 @@ clean-containers:
 	docker ps -aq --filter '$(SANDBOX)' | xargs -r docker rm -f
 	docker network ls -q --filter '$(SANDBOX)' | xargs -r docker network rm
 	docker volume ls -q --filter '$(SANDBOX)' | xargs -r docker volume rm
+	-docker images --format '{{.Repository}}:{{.Tag}}' $(foreach ref,$(TASK_IMAGES),--filter 'reference=$(ref)') | xargs -r docker rmi
 
 clean: clean-containers
 	docker images -q --filter 'label=$(LABEL)' | xargs -r docker rmi -f
-	docker images -q --filter 'reference=hb__*' --filter 'reference=inspect-*' | xargs -r docker rmi -f
