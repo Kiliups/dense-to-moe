@@ -1,6 +1,6 @@
 ARG GPU
 
-FROM nvidia/cuda:13.4.1-runtime-ubuntu24.04 AS h100
+FROM nvidia/cuda:13.4.1-devel-ubuntu24.04 AS h100
 COPY --from=ghcr.io/ggml-org/llama.cpp:server-cuda13-b11960 /app /opt/llama
 
 
