@@ -2,15 +2,7 @@
 filled_context = 65536
 generated_tokens = 2048
 
-# Each combination of a backend's options runs once. Contexts are per slot, an mtp of 0 disables it.
-[backends.vllm]
+# Each combination runs once per backend. Contexts are per slot, an mtp of 0 disables it.
 slots = [1, 2]
 context = [163840]
 mtp = [0, 2, 4]
-kv = ["fp8_e4m3"]
-
-[backends.llama]
-slots = [1, 2]
-context = [163840]
-mtp = [0, 2, 4]
-kv = ["q8_0"]

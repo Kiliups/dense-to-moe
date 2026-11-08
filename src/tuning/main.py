@@ -14,7 +14,7 @@ from rich.console import Console
 from rich.table import Table
 
 from shared.server import BASE_URL, MODEL_NAME, PORT, serve_model
-from shared.store import Store, init_store
+from shared.store import Backend, Store, init_store
 from shared.utils import Config, load_module_config, load_profile, logger, prepare_run
 
 CLIENT_TIMEOUT = 60 * 60
@@ -44,9 +44,9 @@ def main() -> None:
     store = prepare_run(config=Config.TUNING)
     tuning = load_module_config(config=Config.TUNING)
     results: list[dict[str, Any]] = []
-    for backend, options in tuning["backends"].items():
-        # One server with the most slots measures every slot count.
-        slot_counts = sorted(options.pop("slots"))
+    options = {name: tuning[name] for name in ("context", "mtp")}
+    slot_counts = sorted(tuning["slots"])
+    for backend in (backend.value for backend in Backend):
         for values in product(*options.values()):
             candidate = dict(zip(options, values, strict=True))
             logger.info("%s: %s", backend, _describe(values=candidate))
