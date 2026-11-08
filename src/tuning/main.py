@@ -193,8 +193,11 @@ async def _generate(*, client: AsyncOpenAI, prompt: list[int], max_tokens: int) 
         prompt=prompt,
         max_tokens=max_tokens,
         stream=True,
-        stream_options={"include_usage": True, "continuous_usage_stats": True},
-        extra_body={"ignore_eos": True},
+        # continuous_usage_stats is a vLLM extension the OpenAI types do not know.
+        extra_body={
+            "ignore_eos": True,
+            "stream_options": {"include_usage": True, "continuous_usage_stats": True},
+        },
     )
     async for chunk in stream:
         generated = chunk.usage.completion_tokens if chunk.usage else generated + 1
