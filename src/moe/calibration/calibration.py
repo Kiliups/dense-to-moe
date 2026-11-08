@@ -79,9 +79,14 @@ class Calibration(TaskRunner):
         # Inspect tries to pull it. Build it from the task's Dockerfile instead.
         for sample in task.dataset:
             if sample.sandbox:
-                context = Path(root, str(sample.id), "environment")
+                task_dir = Path(root, str(sample.id))
+                context = task_dir / "environment"
                 # The Dockerfiles copy task_file, but the dataset drops it when it is empty.
                 (context / "task_file").mkdir(exist_ok=True)
+                # Some test.sh put the shebang below canary comments, so sh runs them and fails.
+                test_sh = task_dir / "tests" / "test.sh"
+                if not (text := test_sh.read_text()).startswith("#!"):
+                    test_sh.write_text(f"#!/bin/bash\n{text}")
                 sample.sandbox.config.services["default"].build = ComposeBuild(context=str(context))
         return task_with(task, name="terminal_lego")
 
