@@ -6,6 +6,7 @@ from typing import Any
 from inspect_ai import Task
 from inspect_ai import eval as inspect_eval
 from inspect_ai.log import EvalLog, EvalResults
+from inspect_ai.model import ModelInfo, set_model_info
 from rich.console import Console
 from rich.table import Table
 
@@ -49,9 +50,11 @@ class TaskRunner(ABC):
         if not self._prepared_tasks:
             raise RuntimeError("No tasks left to run; all of them failed to build")
         store = get_store()
+        model = f"openai-api/local/{MODEL_NAME}"
+        set_model_info(model, ModelInfo(context_length=store.context))
         return inspect_eval(
             self._prepared_tasks,
-            model=f"openai-api/local/{MODEL_NAME}",
+            model=model,
             model_base_url=BASE_URL,
             model_args={"api_key": "local", "client_timeout": CLIENT_TIMEOUT},
             retry_on_error=1,

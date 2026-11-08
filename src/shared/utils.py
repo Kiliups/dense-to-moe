@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any, TextIO, cast
 
 from rich.console import Console
-from rich.logging import RichHandler
 from rich.table import Table
 
 from shared.store import Store, init_store
@@ -45,15 +44,9 @@ def prepare_run(*, config: Config) -> Store:
     console_log = (run_dir / "console.log").open("w")
     sys.stdout = cast("Any", Tee(stream=sys.stdout, file=console_log))
     sys.stderr = cast("Any", Tee(stream=sys.stderr, file=console_log))
-    logger.addHandler(
-        RichHandler(
-            rich_tracebacks=True,
-            show_path=False,
-            show_level=False,
-            omit_repeated_times=False,
-            log_time_format=LOG_TIME_FORMAT,
-        )
-    )
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(asctime)s %(message)s", datefmt=LOG_TIME_FORMAT))
+    logger.addHandler(handler)
     logger.setLevel(logging.INFO)
     logger.propagate = False
 
