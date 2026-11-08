@@ -2,7 +2,7 @@ seed = 42
 
 # Agent runs are much longer than single answers, so they need fewer samples.
 [samples]
-open_science = 1024
+open_science = 100
 # The Harbor hub has 100 SWE-smith tasks.
-swe_smith = 100
-terminal_lego = 100
+swe_smith = 10
+terminal_lego = 10

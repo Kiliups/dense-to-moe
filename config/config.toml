@@ -14,7 +14,7 @@ kv = "fp8_e4m3"
 # The best measured vLLM result: 16 slots at full context fit with FP8 KV.
 slots = 16
 kv = "fp8_e4m3"
-mtp = 2
+mtp = 3
 
 [llama]
 model = "unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_M"
