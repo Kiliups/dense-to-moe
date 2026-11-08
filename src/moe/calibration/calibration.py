@@ -12,6 +12,7 @@ from inspect_ai.dataset import Sample
 from inspect_ai.model import CompactionEdit
 from inspect_ai.solver import generate
 from inspect_ai.tool import bash, python, update_plan
+from inspect_ai.util import ComposeBuild
 from inspect_harbor import gpqa_diamond, harbor, swe_bench_swe_smith
 from inspect_harbor._harbor.hub import resolve_hub_dataset
 
@@ -73,7 +74,16 @@ class Calibration(TaskRunner):
             allow_patterns=[f"{task_dir}/*" for task_dir in chosen],
             local_dir=TERMINAL_LEGO_DIR,
         )
-        return task_with(harbor(path=root, dataset_task_names=chosen), name="terminal_lego")
+        task = harbor(path=root, dataset_task_names=chosen)
+        # The tasks name a docker_image that is on no registry, so Harbor skips the build and
+        # Inspect tries to pull it. Build it from the task's Dockerfile instead.
+        for sample in task.dataset:
+            if sample.sandbox:
+                context = Path(root, str(sample.id), "environment")
+                # The Dockerfiles copy task_file, but the dataset drops it when it is empty.
+                (context / "task_file").mkdir(exist_ok=True)
+                sample.sandbox.config.services["default"].build = ComposeBuild(context=str(context))
+        return task_with(task, name="terminal_lego")
 
     def _choose(self, *, names: list[str], task: str) -> list[str]:
         return random.Random(self._config.seed).sample(names, self._config.samples[task])  # noqa: S311

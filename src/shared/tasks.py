@@ -54,7 +54,6 @@ class TaskRunner(ABC):
         store = get_store()
         model = f"openai-api/local/{MODEL_NAME}"
         set_model_info(model, ModelInfo(context_length=store.context))
-        max_samples = max(1, store.slots // len(self._prepared_tasks))
         return inspect_eval(
             self._prepared_tasks,
             model=model,
@@ -63,7 +62,7 @@ class TaskRunner(ABC):
             retry_on_error=1,
             log_model_api=self._log_model_api,
             max_tasks=store.slots,
-            max_samples=max_samples,
+            max_samples=store.slots,
             max_connections=store.slots,
             max_sandboxes=store.slots,
             log_dir=str(store.run_dir / "logs"),
