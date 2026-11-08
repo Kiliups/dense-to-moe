@@ -15,7 +15,7 @@ services:
     # Inspect starts sandboxes through the host's Docker socket.
     group_add:
       - ${DOCKER_GID:?use make}
-    gpus: all
+    runtime: nvidia
     network_mode: host
     # vLLM keeps KV history and all-reduce buffers in shared, pinned memory.
     ipc: host
