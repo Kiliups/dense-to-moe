@@ -23,6 +23,7 @@ class Store:
     context: int
     slots: int
     kv: str
+    min_p: float
     mtp: int | None = None
     p_min: float | None = None
 
@@ -40,6 +41,7 @@ def init_store(*, run_dir: Path, gpu: str, backend: str, config: dict[str, Any])
         context=config["context"],
         slots=config["slots"],
         kv=config["kv"],
+        min_p=config["min_p"],
         mtp=config.get("mtp"),
         p_min=config.get("p_min"),
     )

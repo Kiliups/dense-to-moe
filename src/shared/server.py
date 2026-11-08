@@ -156,8 +156,7 @@ def _build_vllm_command(*, store: Store) -> list[str]:
     ]
     if store.gpu is GPU.V100:
         command += V100_ARGS
-    if store.p_min is not None:
-        command += ["--override-generation-config", json.dumps({"min_p": store.p_min})]
+    command += ["--override-generation-config", json.dumps({"min_p": store.min_p})]
     if store.mtp is not None:
         speculative = {
             "method": "mtp",
@@ -198,9 +197,9 @@ def _build_llama_command(*, store: Store) -> list[str]:
         "0.95",
         "--top-k",
         "20",
+        "--min-p",
+        str(store.min_p),
     ]
-    if store.p_min is not None:
-        command += ["--min-p", str(store.p_min)]
     if store.mtp is not None:
         command += [
             "--spec-type",
@@ -212,4 +211,6 @@ def _build_llama_command(*, store: Store) -> list[str]:
             "-ctvd",
             store.kv,
         ]
+        if store.p_min is not None:
+            command += ["--spec-draft-p-min", str(store.p_min)]
     return command

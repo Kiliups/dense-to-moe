@@ -67,6 +67,7 @@ def prepare_run(*, config: Config) -> Store:
         "context": store.context,
         "slots": store.slots,
         "kv": store.kv,
+        "min_p": store.min_p,
         "mtp": store.mtp,
         "p_min": store.p_min,
     }

@@ -1,6 +1,7 @@
 # Selects the tables below: `vllm` or `llama`.
 backend = "vllm"
 context = 163840
+min_p = 0.0
 
 [vllm]
 model = "RedHatAI/Qwen3.8-27B-INT4"
@@ -8,13 +9,11 @@ model = "RedHatAI/Qwen3.8-27B-INT4"
 [vllm.v100]
 slots = 2
 kv = "fp8_e4m3"
-p_min = 0.05
 
 [vllm.h100]
 slots = 4
 kv = "fp8_e4m3"
 mtp = 3
-p_min = 0.05
 
 [llama]
 model = "unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_M"
@@ -23,10 +22,8 @@ model = "unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_M"
 slots = 2
 kv = "q8_0"
 mtp = 4
-p_min = 0.05
 
 [llama.h100]
 slots = 4
 kv = "q8_0"
 mtp = 2
-p_min = 0.05
