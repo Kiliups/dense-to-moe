@@ -46,7 +46,7 @@ def main() -> None:
     results: list[dict[str, Any]] = []
     options = {name: tuning[name] for name in ("context", "mtp")}
     slot_counts = sorted(tuning["slots"])
-    for backend in (backend.value for backend in Backend):
+    for backend in (Backend(name).value for name in tuning["backends"]):
         for values in product(*options.values()):
             candidate = dict(zip(options, values, strict=True))
             logger.info("%s: %s", backend, _describe(values=candidate))
