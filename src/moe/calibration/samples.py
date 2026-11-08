@@ -38,6 +38,9 @@ def tokenize(*, tokenizer: PreTrainedTokenizerBase, event: ModelEvent) -> tuple[
     tools, usage = request.get("tools"), event.output.usage
     template = partial(tokenizer.apply_chat_template, tools=tools, tokenize=True, return_dict=False)
     tokens, prompt = template(messages), template(messages[:-1], add_generation_prompt=True)
+    # The template ends the turn with "<|im_end|>\n", but the server stopped at "<|im_end|>".
+    if tokens[-2:] == [tokenizer.eos_token_id, *tokenizer.encode("\n")]:
+        tokens = tokens[:-1]
     # Inspect subtracts cached tokens from the input tokens.
     if usage is None or len(prompt) != usage.input_tokens + (usage.input_tokens_cache_read or 0):
         raise ValueError(f"replay prompt has {len(prompt)} tokens, server had {usage}")

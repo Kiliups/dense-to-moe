@@ -10,6 +10,8 @@ from huggingface_hub import snapshot_download
 from safetensors import safe_open
 from transformers import AutoConfig, AutoModelForImageTextToText, DynamicCache, PreTrainedModel
 
+from shared.store import GPU, get_store
+
 E4M3, E5M2 = torch.float8_e4m3fn, torch.float8_e5m2
 KV_DTYPES = {"fp8": E4M3, "fp8_e4m3": E4M3, "fp8_e5m2": E5M2}  # vLLM's FP8 --kv-cache-dtype
 # The MTP drafter has its own layers, whose scales must not replace the model's.
@@ -32,6 +34,8 @@ def load_model(*, model: str) -> PreTrainedModel:
             model, config=config, dtype=torch.half, attn_implementation="sdpa"
         ),
     ).to("cuda")
+    if get_store().gpu is GPU.H100:
+        return llm
     # The fully unpacked model outgrows the V100, so each layer is unpacked only while it runs.
     llm.ct_decompress_hook.remove()
     for module in llm.modules():

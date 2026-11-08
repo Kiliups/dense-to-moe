@@ -5,13 +5,14 @@ import torch
 from transformers import DynamicCache, PreTrainedModel
 
 from moe.calibration.model import unpack_weight
+from shared.store import GPU, get_store
 from shared.utils import logger
 
 TOP_LOGPROBS = 32
 # Kept neurons are the fewest whose squared contribution reaches a coverage of the layer total.
 COVERAGES = (0.8, 0.9, 0.95)
 # Bounds the peak memory of the contribution sort and the full-vocabulary logits.
-CHUNK_TOKENS = 1024
+CHUNK_TOKENS = {GPU.H100: 4096, GPU.V100: 1024}
 
 
 class Recorder:
@@ -54,9 +55,10 @@ class Recorder:
         torch.cuda.empty_cache()
         self._indices, self._counts = [[] for _ in self.norms], [[] for _ in self.norms]
         values, indices = [], []
+        chunk = CHUNK_TOKENS[get_store().gpu]
         with torch.inference_mode():
-            for start in range(0, len(tokens), CHUNK_TOKENS):
-                part = slice(start, start + CHUNK_TOKENS)
+            for start in range(0, len(tokens), chunk):
+                part = slice(start, start + chunk)
                 self.keep = torch.from_numpy(mask[part]).cuda()
                 ids = torch.tensor([tokens[part]], device="cuda")
                 output = self.llm(input_ids=ids, past_key_values=cache, use_cache=True)
