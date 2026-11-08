@@ -3,6 +3,7 @@ import json
 import os
 import re
 import time
+from dataclasses import dataclass
 from itertools import product
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,19 @@ OUT_OF_MEMORY_PATTERN = re.compile(
     r"|(failed|unable) to allocate",
     re.IGNORECASE,
 )
+METRIC_PATTERN = re.compile(r"^(?P<name>[^#\s{]+)(?:\{.*\})?\s+(?P<value>\S+)")
+VLLM_DRAFTS = (
+    "vllm:spec_decode_num_accepted_tokens_total",
+    "vllm:spec_decode_num_draft_tokens_total",
+)
+
+
+@dataclass(frozen=True)
+class Run:
+    generated: int
+    first_token: float
+    # llama-server's own per-request timings, empty for vLLM.
+    timings: dict[str, Any]
 
 
 def main() -> None:
@@ -49,7 +63,9 @@ def main() -> None:
 
             try:
                 with serve_model():
-                    measured = asyncio.run(_measure(slots=run.slots, tuning=tuning))
+                    measured = asyncio.run(
+                        _measure(backend=backend, slots=run.slots, tuning=tuning)
+                    )
             # A configuration that does not fit on the GPU is a result, not a reason to stop.
             except (RuntimeError, OSError, OpenAIError) as error:
                 log_path = run_dir / "server.log"
@@ -88,7 +104,7 @@ def _print_results(*, results: list[dict[str, Any]]) -> None:
     Console().print(table)
 
 
-async def _measure(*, slots: int, tuning: dict[str, int]) -> dict[str, float]:
+async def _measure(*, backend: str, slots: int, tuning: dict[str, int]) -> dict[str, Any]:
     # Speculation depends on how predictable the text is, so the prompt must be realistic.
     sources = sorted(Path(os.__file__).parent.glob("*.py"))
     text = "".join(source.read_text() for source in sources)
@@ -101,32 +117,56 @@ async def _measure(*, slots: int, tuning: dict[str, int]) -> dict[str, float]:
     ) as client:
         # One-time costs like kernel compilation must not count towards the measurement.
         await _generate_all(client=client, prompts=prompts[slots:], max_tokens=WARMUP_TOKENS)
+        drafts = _vllm_drafts() if backend == "vllm" else []
         start = time.perf_counter()
         runs = await _generate_all(
             client=client, prompts=prompts[:slots], max_tokens=tuning["generated_tokens"]
         )
-    elapsed = time.perf_counter() - start
-    return {
-        "tps": round(sum(generated for generated, _, _ in runs) / elapsed, 2),
-        "encode_tps": round(slots * size / max(encode for _, encode, _ in runs), 2),
-        "decode_tps": round(sum(generated / decode for generated, _, decode in runs), 2),
+        end = time.perf_counter()
+    generated = sum(run.generated for run in runs)
+    first_tokens = [run.first_token for run in runs]
+    # Each phase is timed from when the first stream enters it until the last one leaves
+    # it, so the rates cover all streams however much they overlap.
+    measured = {
+        # Wall-clock throughput is the score: it combines prefill, decode and concurrency.
+        "tps": _ratio(numerator=generated, denominator=end - start),
+        "prefill_tps": _ratio(numerator=slots * size, denominator=max(first_tokens) - start),
+        "decode_tps": _ratio(numerator=generated, denominator=end - min(first_tokens)),
     }
+    if drafts:
+        accepted, drafted = (now - then for now, then in zip(_vllm_drafts(), drafts, strict=True))
+    else:
+        # llama-server only reports the MTP drafts in each response's timings.
+        accepted = sum(run.timings.get("draft_n_accepted", 0) for run in runs)
+        drafted = sum(run.timings.get("draft_n", 0) for run in runs)
+    measured["mtp_acceptance"] = _ratio(numerator=accepted, denominator=drafted)
+    return measured
+
+
+def _ratio(*, numerator: float, denominator: float) -> float | None:
+    return round(numerator / denominator, 2) if denominator else None
+
+
+def _vllm_drafts() -> list[float]:
+    """Sum vLLM's accepted and drafted MTP tokens across their labels."""
+    with urlopen(f"http://localhost:{PORT}/metrics") as response:
+        lines = response.read().decode().splitlines()
+    matches = [match for line in lines if (match := METRIC_PATTERN.match(line))]
+    return [sum(float(m["value"]) for m in matches if m["name"] == name) for name in VLLM_DRAFTS]
 
 
 async def _generate_all(
     *, client: AsyncOpenAI, prompts: list[list[int]], max_tokens: int
-) -> list[tuple[int, float, float]]:
+) -> list[Run]:
     return await asyncio.gather(
         *(_generate(client=client, prompt=prompt, max_tokens=max_tokens) for prompt in prompts)
     )
 
 
-async def _generate(
-    *, client: AsyncOpenAI, prompt: list[int], max_tokens: int
-) -> tuple[int, float, float]:
-    start = time.perf_counter()
+async def _generate(*, client: AsyncOpenAI, prompt: list[int], max_tokens: int) -> Run:
     first_token = 0.0
     generated = 0
+    timings: dict[str, Any] = {}
     stream = await client.completions.create(
         model=MODEL_NAME,
         prompt=prompt,
@@ -138,7 +178,8 @@ async def _generate(
     async for chunk in stream:
         first_token = first_token or time.perf_counter()
         generated = chunk.usage.completion_tokens if chunk.usage else generated
-    return generated, first_token - start, time.perf_counter() - first_token
+        timings = (chunk.model_extra or {}).get("timings", timings)
+    return Run(generated=generated, first_token=first_token, timings=timings)
 
 
 def _tokenize(*, text: str) -> list[int]:
