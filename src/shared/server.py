@@ -31,6 +31,8 @@ V100_ARGS = [
     # The prefill and cache settings follow the 1Cat release profile.
     "--max-num-batched-tokens",
     "4096",
+    "--gpu-memory-utilization",
+    "0.85",
     "--mixed-prefill-step-latency-ms",
     "0",
     "--block-size",
