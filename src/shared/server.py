@@ -72,13 +72,13 @@ def _download_model(*, store: Store) -> None:
 
 
 @contextmanager
-def serve_model(*, pool: int | None = None) -> Iterator[None]:
+def serve_model() -> Iterator[None]:
     store = get_store()
     _download_model(store=store)
     command = (
         _build_vllm_command(store=store)
         if store.backend is Backend.VLLM
-        else _build_llama_command(store=store, pool=pool)
+        else _build_llama_command(store=store)
     )
     with socket.socket() as sock:
         if sock.connect_ex(("localhost", PORT)) == 0:
@@ -173,7 +173,7 @@ def _build_vllm_command(*, store: Store) -> list[str]:
     return command
 
 
-def _build_llama_command(*, store: Store, pool: int | None) -> list[str]:
+def _build_llama_command(*, store: Store) -> list[str]:
     command = [
         "llama-server",
         "-hf",
@@ -206,9 +206,6 @@ def _build_llama_command(*, store: Store, pool: int | None) -> list[str]:
         "--min-p",
         str(store.min_p),
     ]
-    # Sizes the shared KV cache, which otherwise holds the full context for every slot.
-    if pool is not None:
-        command += ["-c", str(pool)]
     if store.mtp is not None:
         command += [
             "--spec-type",

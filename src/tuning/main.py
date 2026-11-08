@@ -47,9 +47,6 @@ def main() -> None:
     results: list[dict[str, Any]] = []
     options = {name: tuning[name] for name in ("context", "mtp")}
     slot_counts = sorted(tuning["slots"])
-    # Like vLLM, llama.cpp shares one KV cache that only has to hold the filled contexts,
-    # with one more as headroom for speculative tokens.
-    pool = (slot_counts[-1] + 1) * tuning["filled_context"]
     for backend in (Backend(name).value for name in tuning["backends"]):
         for values in product(*options.values()):
             candidate = dict(zip(options, values, strict=True))
@@ -67,7 +64,7 @@ def main() -> None:
             pending = list(slot_counts)
             offset = 0
             try:
-                with serve_model(pool=pool):
+                with serve_model():
                     while pending:
                         slots = pending[0]
                         measured = asyncio.run(
