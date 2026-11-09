@@ -16,7 +16,7 @@ from rich.live import Live
 from rich.table import Table
 
 from shared.server import BASE_URL, MODEL_NAME, serve_model
-from shared.store import get_store
+from shared.store import Backend, get_store
 from shared.utils import loading_status, logger
 
 CLIENT_TIMEOUT = 3 * 60 * 60
@@ -91,8 +91,11 @@ class TaskRunner(ABC):
         if not self._prepared_tasks:
             raise RuntimeError("No tasks left to run; all of them failed to build")
         store = get_store()
-        model = f"openai-api/local/{MODEL_NAME}"
-        set_model_info(model, ModelInfo(context_length=store.context))
+        if store.backend is Backend.VLLM:
+            model = f"vllm/{MODEL_NAME}"
+        else:
+            model = f"openai-api/local/{MODEL_NAME}"
+            set_model_info(model, ModelInfo(context_length=store.context))
         return inspect_eval(
             self._prepared_tasks,
             model=model,
