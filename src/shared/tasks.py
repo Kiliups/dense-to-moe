@@ -1,4 +1,5 @@
 import json
+import sys
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from typing import Any
@@ -7,14 +8,46 @@ from inspect_ai import Task
 from inspect_ai import eval as inspect_eval
 from inspect_ai.log import EvalLog, EvalResults
 from inspect_ai.model import ModelInfo, set_model_info
+from inspect_ai.util._sandbox.docker import docker as inspect_docker
 from rich.console import Console
+from rich.live import Live
 from rich.table import Table
 
 from shared.server import BASE_URL, MODEL_NAME, serve_model
 from shared.store import get_store
-from shared.utils import logger
+from shared.utils import loading_status, logger
 
 CLIENT_TIMEOUT = 3 * 60 * 60
+
+
+# Sandboxes whose images Inspect builds or pulls, shown in place of docker's output.
+_building: set[str] = set()
+# Not redirecting stdout keeps prints during builds in console.log, whose Tee rich would bypass.
+_live = Live(console=Console(file=sys.__stdout__), transient=True, redirect_stdout=False)
+
+
+def _quiet(*, compose: Callable[..., Any]) -> Callable[..., Any]:
+    async def run(*args: Any) -> Any:  # noqa: ANN401
+        name = args[-1].name.removeprefix("inspect-")  # The sandbox's compose project.
+        if not _building:
+            _live.get_renderable = loading_status(
+                what=lambda: f"building {', '.join(sorted(_building))}"
+            )
+            _live.start()
+        _building.add(name)
+        try:
+            return await compose(*args, capture_output=True)
+        finally:
+            _building.discard(name)
+            if not _building:
+                _live.stop()
+
+    return run
+
+
+# Inspect lets docker print image builds and pulls straight to the terminal.
+for _name in ("compose_build", "compose_pull"):
+    setattr(inspect_docker, _name, _quiet(compose=getattr(inspect_docker, _name)))
 
 
 class TaskRunner(ABC):

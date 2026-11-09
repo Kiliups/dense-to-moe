@@ -1,7 +1,9 @@
 import logging
 import subprocess
 import sys
+import time
 import tomllib
+from collections.abc import Callable
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
@@ -35,6 +37,12 @@ class Tee:
 
     def __getattr__(self, name: str) -> Any:  # noqa: ANN401, PLR0917
         return getattr(self.stream, name)
+
+
+def loading_status(*, what: Callable[[], str]) -> Callable[[], str]:
+    """Return a status line with the start time and animated dots."""
+    started = time.strftime(LOG_TIME_FORMAT)
+    return lambda: f"{started} {what()}{'.' * (int(time.monotonic() * 2) % 4)}"
 
 
 def prepare_run(*, config: Config) -> Store:

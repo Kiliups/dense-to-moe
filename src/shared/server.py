@@ -17,7 +17,7 @@ from rich.console import Console
 from rich.live import Live
 
 from shared.store import GPU, Backend, Store, get_store
-from shared.utils import LOG_TIME_FORMAT, logger
+from shared.utils import loading_status, logger
 
 MODEL_NAME = "qwen3.8-27b"
 PORT = 8000
@@ -111,11 +111,7 @@ def _stop_server(*, process: subprocess.Popen[bytes]) -> None:
 
 def _wait_for_server(*, process: subprocess.Popen[bytes], log_path: Path) -> None:
     deadline = time.monotonic() + STARTUP_SECONDS
-    started = time.strftime(LOG_TIME_FORMAT)
-
-    def status() -> str:
-        return f"{started} server loading{'.' * (int(time.monotonic() * 2) % 4)}"
-
+    status = loading_status(what=lambda: "server loading")
     console = Console(file=sys.__stdout__)
     with Live(get_renderable=status, console=console, transient=True, refresh_per_second=4):
         while process.poll() is None:
