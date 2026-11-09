@@ -12,6 +12,7 @@ from transformers import AutoTokenizer
 from moe.calibration.model import kv_cache_factory, load_model
 from moe.calibration.recorder import Recorder
 from moe.calibration.samples import tokenize, usable_samples
+from shared.store import get_store
 from shared.utils import logger
 
 # Random samples are replayed up to about REPLAY_TOKENS, all with teacher logits, and random
@@ -108,7 +109,15 @@ def capture_run(*, model: str, kv: str, context: int, run_dir: Path, out_dir: Pa
             tokens_per_task[info.task] += len(tokens)
             progress.log(path=path, tokens=len(tokens), done=tokens_per_task.total())
         stored += pending.result()
-    recorder.log_summary()
+    run_log = get_store().run_dir
+    recorder.log_summary(path=run_log / "capture.md")
     logger.info("tokens: %s, total %d", dict(tokens_per_task), tokens_per_task.total())
     logger.info("captures: %.2f GB", stored / 1e9)
+    # Replayed tokens include resumed captures, while the neuron table covers this run only.
+    summary = {
+        "replayed_tokens": {**tokens_per_task, "total": tokens_per_task.total()},
+        "captures": captured,
+        "captures_gb": round(stored / 1e9, 2),
+    }
+    (run_log / "capture.json").write_text(json.dumps(summary, indent=2))
     return captured

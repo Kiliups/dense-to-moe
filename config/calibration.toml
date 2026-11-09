@@ -1,8 +1,8 @@
 seed = 42
 
-# Agent runs are much longer than single answers, so they need fewer samples.
+# Sized for about 1M tokens, a third per task
 [samples]
-open_science = 100
+open_science = 56
 # The Harbor hub has 100 SWE-smith tasks.
-swe_smith = 10
-terminal_lego = 10
+swe_smith = 16
+terminal_lego = 18

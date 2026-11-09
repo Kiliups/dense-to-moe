@@ -1,18 +1,22 @@
 from functools import partial
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 import torch
+from rich.console import Console
+from rich.table import Table
 from transformers import DynamicCache, PreTrainedModel
 
 from moe.calibration.model import unpack_weight
 from shared.store import GPU, get_store
-from shared.utils import logger
 
 TOP_LOGPROBS = 32
 # Kept neurons are the fewest whose squared contribution reaches a coverage of the layer total.
-COVERAGES = (0.8, 0.9, 0.95)
+COVERAGES = (0.6, 0.7, 0.8, 0.9, 0.95)
 # Bounds the peak memory of the contribution sort and the full-vocabulary logits.
 CHUNK_TOKENS = {GPU.H100: 4096, GPU.V100: 1024}
+SHARED_SIZES = (256, 512, 1024, 2048)  # Candidate shared expert widths.
 
 
 class Recorder:
@@ -21,8 +25,14 @@ class Recorder:
         modules = [m for name, m in llm.named_modules() if name.endswith("mlp.down_proj")]
         # A neuron's contribution is its activation times the norm of its down_proj column.
         self.norms = [unpack_weight(module=m).norm(dim=0, dtype=torch.float32) for m in modules]
-        # Per layer, on the GPU: tokens, |activation| of all and kept neurons, kept per coverage.
-        self.stats = torch.zeros(len(modules), 3 + len(COVERAGES), device="cuda")
+        # Per layer, on the GPU: tokens, |activation| of all neurons, kept neurons and their
+        # |activation| per coverage. Float64, since the sums over a run outgrow float32.
+        size = 2 + 2 * len(COVERAGES)
+        self.stats = torch.zeros(len(modules), size, dtype=torch.float64, device="cuda")
+        # Per layer and neuron, its share of each token's contribution and its |activation|, summed.
+        shape = (len(modules), len(self.norms[0]))
+        self.share = torch.zeros(shape, dtype=torch.float64, device="cuda")
+        self.neuron_abs = torch.zeros(shape, dtype=torch.float64, device="cuda")
         self.keep = torch.zeros(0, dtype=torch.bool)  # Tokens of the running chunk to record.
         # Per layer, the chunks recorded during the running replay.
         self._indices: list[list[np.ndarray]] = []
@@ -44,9 +54,14 @@ class Recorder:
         # Moved to the CPU per chunk, since a whole sample does not fit on the GPU.
         self._indices[layer].append(order[kept].cpu().numpy().astype(np.uint16))
         self._counts[layer].append(counts.cpu().numpy().astype(np.uint16))
-        abs_sums = [activation.abs().sum(), activation.gather(1, order)[kept].abs().sum()]
-        self.stats[layer, :3] += torch.stack([total.new_tensor(len(total)), *abs_sums])
-        self.stats[layer, 3:] += counts.sum(dim=1)
+        # Kept neurons are a prefix of the order, so their |activation| sum is a cumsum entry.
+        magnitude = activation.abs()
+        abs_sums = magnitude.gather(1, order).cumsum(dim=1)
+        kept_abs = abs_sums.gather(1, (counts - 1).T).sum(dim=0)
+        sums = torch.stack([total.new_tensor(len(total)), abs_sums[:, -1].sum()])
+        self.stats[layer] += torch.cat([sums, counts.sum(dim=1), kept_abs])
+        self.share[layer] += (power / total).sum(dim=0)
+        self.neuron_abs[layer] += magnitude.sum(dim=0)
 
     def replay(
         self, *, tokens: list[int], cache: DynamicCache | None, mask: np.ndarray
@@ -78,15 +93,38 @@ class Recorder:
             "active_counts": np.stack([np.concatenate(c, axis=1) for c in self._counts], axis=1),
         }
 
-    def log_summary(self) -> None:
-        tokens, all_abs, kept_abs, *kept = self.stats.T.cpu()
+    def log_summary(self, *, path: Path) -> None:
+        """Print a table of the kept neurons and their mean |activation| and save it as Markdown."""
+        tokens, all_abs, *stats = self.stats.T.cpu()
         if not tokens.sum():  # Resumed or failed samples leave nothing to summarize.
             return
-        width = len(self.norms[0])
-        # Mean over layers of the kept neurons per token, for each coverage.
-        means = [round((layer_kept / tokens).mean().item()) for layer_kept in kept]
-        logger.info("kept neurons per token at coverages %s: %s of %d", COVERAGES, means, width)
-        neurons, stored = tokens.sum() * width, kept[-1].sum()
-        dropped = (all_abs.sum() - kept_abs.sum()) / (neurons - stored)
-        message = "mean |activation|: all %.4f, kept %.4f, dropped %.4f"
-        logger.info(message, all_abs.sum() / neurons, kept_abs.sum() / stored, dropped)
+        width, n, total = len(self.norms[0]), len(COVERAGES), tokens.sum()
+        neurons, all_abs = total * width, all_abs.sum()
+        # Per row: name, coverage, kept neurons per token and in total, and their |activation|.
+        rows: list[tuple[Any, ...]] = [
+            ("per token", c, (kept / tokens).mean(), kept.sum(), kept_abs.sum())
+            for c, kept, kept_abs in zip(COVERAGES, stats[:n], stats[n:], strict=True)
+        ]
+        # A shared expert of s neurons holds the s with the largest summed contribution share.
+        share, order = self.share.cpu().sort(dim=1, descending=True)
+        # Mean over layers of the coverage, and the summed |activation|, of the top s neurons.
+        coverage = (share.cumsum(dim=1) / tokens.unsqueeze(1)).mean(dim=0)
+        top_abs = self.neuron_abs.cpu().gather(1, order).cumsum(dim=1).sum(dim=0)
+        rows += [
+            (f"top {s:,}", coverage[s - 1], s, s * total, top_abs[s - 1]) for s in SHARED_SIZES
+        ]
+        rows.append(("all", 1, width, neurons, all_abs))
+        columns = ["Neurons", "Coverage", "Per token", "Kept", "Mean |act| kept"]
+        columns.append("Mean |act| dropped")
+        table = Table(*columns, title="Kept neurons")
+        lines = [columns, ["---"] * len(columns)]
+        for name, coverage, per_token, kept, kept_abs in rows:
+            dropped = f"{(all_abs - kept_abs) / (neurons - kept):.4f}" if kept < neurons else ""
+            cells = [name, f"{coverage:.1%}", f"{per_token:,.0f}/{width:,}", f"{kept:,.0f}"]
+            cells += [f"{kept_abs / kept:.4f}", dropped]
+            table.add_row(*cells)
+            lines.append(cells)
+        Console().print(table)
+        markdown = "".join(f"| {' | '.join(cells)} |\n" for cells in lines)
+        # Markdown cells escape the pipes of "|act|".
+        path.write_text(markdown.replace("|act|", "\\|act\\|"))
