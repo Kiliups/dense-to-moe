@@ -9,6 +9,7 @@ from inspect_ai import eval as inspect_eval
 from inspect_ai.event import ModelEvent
 from inspect_ai.log import EvalLog, EvalResults, EvalSample, read_eval_log_samples
 from inspect_ai.model import ModelInfo, set_model_info
+from inspect_ai.util import ExecResult
 from inspect_ai.util._sandbox.docker import docker as inspect_docker
 from rich.console import Console
 from rich.live import Live
@@ -37,7 +38,11 @@ def _quiet(*, compose: Callable[..., Any]) -> Callable[..., Any]:
             _live.start()
         _building.add(name)
         try:
-            return await compose(*args, capture_output=True)
+            result = await compose(*args, capture_output=True)
+            # Inspect drops docker's reason when a pull fails.
+            if isinstance(result, ExecResult) and not result.success:
+                logger.error("docker compose for %s failed:\n%s", name, result.stderr)
+            return result
         finally:
             _building.discard(name)
             if not _building:
