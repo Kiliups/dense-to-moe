@@ -2,7 +2,7 @@ seed = 42
 
 # Sized for about 1M tokens, a third per task
 [samples]
-open_science = 56
+open_science = 58
 # The Harbor hub has 100 SWE-smith tasks.
-swe_smith = 16
-terminal_lego = 18
+swe_smith = 19
+terminal_lego = 30

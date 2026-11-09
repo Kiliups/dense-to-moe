@@ -6,7 +6,8 @@ from typing import Any
 
 from inspect_ai import Task
 from inspect_ai import eval as inspect_eval
-from inspect_ai.log import EvalLog, EvalResults
+from inspect_ai.event import ModelEvent
+from inspect_ai.log import EvalLog, EvalResults, EvalSample, read_eval_log_samples
 from inspect_ai.model import ModelInfo, set_model_info
 from inspect_ai.util._sandbox.docker import docker as inspect_docker
 from rich.console import Console
@@ -107,7 +108,7 @@ class TaskRunner(ABC):
         results += [{"task": task, "status": "skipped"} for task in self._skipped_tasks]
         path = get_store().run_dir / "results.json"
         path.write_text(json.dumps(results, indent=2))
-        table = Table("Task", "Status", "Samples", "Scores", "Tokens", title="Results")
+        table = Table("Task", "Status", "Samples", "Scores", "Tokens", "Replay", title="Results")
         for result in results:
             scores = result.get("scores", {})
             table.add_row(
@@ -116,6 +117,7 @@ class TaskRunner(ABC):
                 result.get("samples"),
                 "\n".join(f"{name}: {value:.3f}" for name, value in scores.items()),
                 str(result.get("tokens", "")),
+                str(result.get("replay", "")),
             )
         Console().print(table)
         logger.info("results: %s", path)
@@ -134,8 +136,19 @@ def _summarize(*, log: EvalLog) -> dict[str, Any]:
             for name, metric in score.metrics.items()
         },
         "tokens": sum(usage.total_tokens for usage in log.stats.model_usage.values()),
+        # Agents resend their context every turn, so tokens far exceed what a capture replays.
+        "replay": sum(
+            _replay_tokens(sample=sample)
+            for sample in read_eval_log_samples(log.location, all_samples_required=False)
+        ),
         "started_at": log.stats.started_at,
         "completed_at": log.stats.completed_at,
         "error": log.error.message if log.error else None,
         "log": log.location,
     }
+
+
+def _replay_tokens(*, sample: EvalSample) -> int:
+    """Return the tokens of the sample's longest model call, which a capture replays."""
+    usages = [e.output.usage for e in sample.events if isinstance(e, ModelEvent) and e.output.usage]
+    return max((usage.total_tokens for usage in usages), default=0)
