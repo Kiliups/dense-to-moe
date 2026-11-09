@@ -1,2 +1,9 @@
 percentage = 100
 seed = 42
+
+# Agent tasks run after the others with these slots, as each sample holds a sandbox.
+[v100]
+agent_slots = 2
+
+[h100]
+agent_slots = 10

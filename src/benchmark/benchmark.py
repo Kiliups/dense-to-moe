@@ -3,6 +3,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from inspect_ai import Task, task_with
+from inspect_ai.log import EvalLog
 from inspect_ai.solver import Generate, Solver, TaskState, generate, solver
 from inspect_ai.util import sandbox
 from inspect_harbor import (
@@ -12,6 +13,7 @@ from inspect_harbor import (
     terminal_bench_2_1,
 )
 
+from shared.store import GPU, get_store
 from shared.tasks import TaskRunner
 from shared.utils import Config, load_module_config
 
@@ -20,16 +22,31 @@ from shared.utils import Config, load_module_config
 class BenchmarkConfig:
     percentage: int
     seed: int
+    agent_slots: int
     max_samples: int | None = None
 
 
 class Benchmark(TaskRunner):
     def __init__(self) -> None:
-        self._config = BenchmarkConfig(**load_module_config(config=Config.BENCHMARK))
+        config = load_module_config(config=Config.BENCHMARK)
+        gpu_configs = {gpu.value: config.pop(gpu.value) for gpu in GPU}
+        self._config = BenchmarkConfig(**config, **gpu_configs[get_store().gpu.value])
 
     def prepare_tasks(self) -> None:
         super().prepare_tasks()
         self._prepared_tasks = [self._limit_samples(task=task) for task in self._prepared_tasks]
+
+    def run(self) -> list[EvalLog]:
+        # Agent tasks run after the others and with fewer slots.
+        agent_names = {build.__name__ for build in (terminal_bench_2_1, datacurve_deep_swe_1_1)}
+        agent_tasks = [
+            task for task in self._prepared_tasks if task.name.split("/")[-1] in agent_names
+        ]
+        tasks = [task for task in self._prepared_tasks if task not in agent_tasks]
+        return [
+            *(self._eval(tasks=tasks, slots=get_store().slots) if tasks else []),
+            *(self._eval(tasks=agent_tasks, slots=self._config.agent_slots) if agent_tasks else []),
+        ]
 
     def _limit_samples(self, *, task: Task) -> Task:
         total = len(task.dataset)

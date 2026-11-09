@@ -90,6 +90,9 @@ class TaskRunner(ABC):
     def run(self) -> list[EvalLog]:
         if not self._prepared_tasks:
             raise RuntimeError("No tasks left to run; all of them failed to build")
+        return self._eval(tasks=self._prepared_tasks, slots=get_store().slots)
+
+    def _eval(self, *, tasks: list[Task], slots: int) -> list[EvalLog]:
         store = get_store()
         if store.backend is Backend.VLLM:
             model = f"vllm/{MODEL_NAME}"
@@ -97,16 +100,16 @@ class TaskRunner(ABC):
             model = f"openai-api/local/{MODEL_NAME}"
             set_model_info(model, ModelInfo(context_length=store.context))
         return inspect_eval(
-            self._prepared_tasks,
+            tasks,
             model=model,
             model_base_url=BASE_URL,
             model_args={"api_key": "local", "client_timeout": CLIENT_TIMEOUT},
             retry_on_error=1,
             log_model_api=self._log_model_api,
-            max_tasks=store.slots,
-            max_samples=store.slots,
-            max_connections=store.slots,
-            max_sandboxes=store.slots,
+            max_tasks=slots,
+            max_samples=slots,
+            max_connections=slots,
+            max_sandboxes=slots,
             log_dir=str(store.run_dir / "logs"),
             display="plain",
         )
