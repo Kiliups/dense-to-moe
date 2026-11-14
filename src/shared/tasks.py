@@ -1,6 +1,8 @@
 import json
+import subprocess
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from inspect_ai import Task
@@ -8,6 +10,7 @@ from inspect_ai import eval as inspect_eval
 from inspect_ai.event import ModelEvent
 from inspect_ai.log import EvalLog, EvalResults, EvalSample, read_eval_log_samples
 from inspect_ai.model import ModelInfo, set_model_info
+from inspect_ai.util import ComposeConfig
 from rich.console import Console
 from rich.table import Table
 
@@ -17,6 +20,7 @@ from shared.store import Backend, get_store
 from shared.utils import logger
 
 CLIENT_TIMEOUT = 3 * 60 * 60
+PULL_WORKERS = 8
 
 
 class TaskRunner(ABC):
@@ -33,6 +37,7 @@ class TaskRunner(ABC):
         patch_inspect_output()
         logger.info("[1/3] preparing tasks")
         self.prepare_tasks()
+        self._pull_images()
         logger.info("[2/3] starting server")
         with serve_model():
             logger.info("[3/3] running tasks")
@@ -50,6 +55,21 @@ class TaskRunner(ABC):
             except Exception:  # noqa: BLE001
                 logger.exception("skipping task %s: failed to build", build.__name__)
                 self._skipped_tasks.append(build.__name__)
+
+    def _pull_images(self) -> None:
+        images = {
+            service.image
+            for task in self._prepared_tasks
+            for sample in task.dataset
+            if (spec := sample.sandbox or task.sandbox) and isinstance(spec.config, ComposeConfig)
+            for service in spec.config.services.values()
+            if service.image and not service.build
+        }
+        local = ["docker", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}"]
+        images -= set(subprocess.check_output(local, text=True).split())
+        logger.info(f"pulling {len(images)} images")
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            pool.map(lambda image: subprocess.run(["docker", "pull", "-q", image]), images)  # noqa: PLW1510, S607
 
     def run(self) -> list[EvalLog]:
         if not self._prepared_tasks:
