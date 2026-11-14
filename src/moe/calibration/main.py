@@ -1,3 +1,7 @@
+from rich import box
+from rich.console import Console
+from rich.table import Table
+
 from moe.calibration.calibration import Calibration
 from moe.calibration.replay import replay_run
 from shared.store import Backend
@@ -13,7 +17,7 @@ def main() -> None:
     calibration.execute()
 
     logger.info("replaying %s with %s", store.run_dir, store.model)
-    replay_run(
+    replay = replay_run(
         model=store.model,
         log_dir=store.run_dir / "logs",
         out_dir=store.run_dir,
@@ -21,6 +25,18 @@ def main() -> None:
         activation_tokens=calibration.config.activation_tokens,
         shared_threshold=calibration.config.shared_threshold,
     )
+    table = Table("Layer", "Neurons", "Mean active/token", "Shared", box=box.MARKDOWN)
+    for layer in range(len(replay.shared_neuron_ids)):
+        table.add_row(
+            str(layer),
+            str(replay.neurons_per_layer),
+            f"{replay.mean_active_neurons[layer]:.1f}",
+            str(len(replay.shared_neuron_ids[layer])),
+        )
+    # Recorded, so the log dir keeps the same Markdown table as the console.
+    console = Console(record=True)
+    console.print(table)
+    console.save_text(str(store.run_dir / "logs" / "experts.md"))
 
 
 if __name__ == "__main__":
