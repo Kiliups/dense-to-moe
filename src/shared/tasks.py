@@ -20,7 +20,7 @@ from shared.store import Backend, get_store
 from shared.utils import logger
 
 CLIENT_TIMEOUT = 3 * 60 * 60
-PULL_WORKERS = 8
+PULL_WORKERS = 4
 
 
 class TaskRunner(ABC):
@@ -82,7 +82,7 @@ class TaskRunner(ABC):
             model = f"vllm/{MODEL_NAME}"
         else:
             model = f"openai-api/local/{MODEL_NAME}"
-            set_model_info(model, ModelInfo(context_length=store.context))
+        set_model_info(model, ModelInfo(context_length=store.context))
         return inspect_eval(
             tasks,
             model=model,
