@@ -1,4 +1,7 @@
 seed = 42
+contribution_threshold = 0.90
+activation_tokens = 50_000
+shared_threshold = 0.90
 
 # Sized for about 1M tokens, a third per task
 [samples]

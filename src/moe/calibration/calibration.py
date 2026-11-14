@@ -30,6 +30,9 @@ TERMINAL_LEGO_DIR = Path.home() / ".cache/huggingface/terminal-lego"
 class CalibrationConfig:
     samples: dict[str, int]
     seed: int
+    contribution_threshold: float
+    activation_tokens: int
+    shared_threshold: float
 
 
 class Calibration(TaskRunner):
@@ -37,7 +40,7 @@ class Calibration(TaskRunner):
     _log_model_api = True
 
     def __init__(self) -> None:
-        self._config = CalibrationConfig(**load_module_config(config=Config.CALIBRATION))
+        self.config = CalibrationConfig(**load_module_config(config=Config.CALIBRATION))
 
     def _tasks(self) -> list[Callable[[], Task]]:
         return [self._open_science, self._swe_smith, self._terminal_lego]
@@ -47,7 +50,7 @@ class Calibration(TaskRunner):
             path="nvidia/OpenScience",
             name="OS-Q3-235B-4",
             field="input",
-            samples=self._config.samples["open_science"],
+            samples=self.config.samples["open_science"],
         )
         # GPQA runs as a Harbor task, so this uses the same agent, tools and environment.
         agent = react(
@@ -91,10 +94,10 @@ class Calibration(TaskRunner):
         return task_with(task, name="terminal_lego")
 
     def _choose(self, *, names: list[str], task: str) -> list[str]:
-        return random.Random(self._config.seed).sample(names, self._config.samples[task])  # noqa: S311
+        return random.Random(self.config.seed).sample(names, self.config.samples[task])  # noqa: S311
 
     def _hf_task(self, *, path: str, field: str, samples: int, name: str | None = None) -> Task:
         rows = load_dataset(path, name, split="train").filter(bool, input_columns=field)
-        prompts = rows.shuffle(seed=self._config.seed).select(range(samples))[field]
+        prompts = rows.shuffle(seed=self.config.seed).select(range(samples))[field]
         dataset = [Sample(input=prompt) for prompt in prompts]
         return Task(name=path.split("/")[1], dataset=dataset, solver=generate())
