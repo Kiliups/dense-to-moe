@@ -9,3 +9,6 @@ agent_slots = 2
 
 [h100]
 agent_slots = 12
+
+[a100]
+agent_slots = 20

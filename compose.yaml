@@ -1,6 +1,6 @@
 services:
   app:
-    image: dense-to-moe:${GPU:?set GPU=v100 or GPU=h100, or use make}
+    image: dense-to-moe:${GPU:?set GPU=v100, GPU=a100 or GPU=h100, or use make}
     build:
       context: .
       args:

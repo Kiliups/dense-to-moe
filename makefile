@@ -1,4 +1,4 @@
-export GPU ?= $(shell nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -1 | grep -oiE 'v100|h100' | tr A-Z a-z)
+export GPU ?= $(shell nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -1 | grep -oiE 'v100|a100|h100' | tr A-Z a-z)
 CMD ?= bash
 -include .env
 STORAGE_DIR ?= .
@@ -15,7 +15,7 @@ ifneq ($(LOGS_ARGS),)
 $(eval $(LOGS_ARGS):;@:)
 endif
 else ifeq ($(GPU),)
-$(error No supported GPU detected; set GPU=v100 or GPU=h100)
+$(error No supported GPU detected; set GPU=v100, GPU=a100 or GPU=h100)
 endif
 
 LABEL := project=dense-to-moe

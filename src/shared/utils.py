@@ -67,6 +67,7 @@ def prepare_run(*, config: Config) -> Store:
         "model": store.model,
         "context": store.context,
         "slots": store.slots,
+        "tensor_parallel": store.tensor_parallel,
         "kv": store.kv,
         "min_p": store.min_p,
         "mtp": store.mtp,

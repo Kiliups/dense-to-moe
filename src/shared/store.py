@@ -7,6 +7,7 @@ from typing import Any
 class GPU(Enum):
     H100 = "h100"
     V100 = "v100"
+    A100 = "a100"
 
 
 class Backend(Enum):
@@ -24,6 +25,7 @@ class Store:
     slots: int
     kv: str
     min_p: float
+    tensor_parallel: int = 1
     mtp: int | None = None
     p_min: float | None = None
 
@@ -40,6 +42,7 @@ def init_store(*, run_dir: Path, gpu: str, backend: str, config: dict[str, Any])
         model=config["model"],
         context=config["context"],
         slots=config["slots"],
+        tensor_parallel=config.get("tensor_parallel", 1),
         kv=config["kv"],
         min_p=config["min_p"],
         mtp=config.get("mtp"),

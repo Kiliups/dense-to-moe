@@ -16,6 +16,13 @@ slots = 16
 kv = "fp8_e4m3"
 mtp = 3
 
+[vllm.a100]
+# Four 40 GB cards with tensor parallel, as one leaves too little KV cache beside the weights.
+tensor_parallel = 4
+slots = 32
+kv = "fp8_e4m3"
+mtp = 3
+
 [llama]
 model = "unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_M"
 

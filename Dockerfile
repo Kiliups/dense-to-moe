@@ -1,15 +1,20 @@
 ARG GPU
 
-FROM nvidia/cuda:13.4.1-devel-ubuntu24.04 AS h100
+FROM nvidia/cuda:13.4.1-devel-ubuntu24.04 AS sm80
 COPY --from=ghcr.io/ggml-org/llama.cpp:server-cuda13-b11960 /app /opt/llama
+ENV COMPUTE_CAPABILITY=sm80
 
+FROM sm80 AS h100
+FROM sm80 AS a100
 
 # CUDA 12 is the newest that llama.cpp still builds for the V100 (sm_70).
-FROM nvidia/cuda:12.8.1-devel-ubuntu24.04 AS v100
+FROM nvidia/cuda:12.8.1-devel-ubuntu24.04 AS sm70
 COPY --from=ghcr.io/ggml-org/llama.cpp:server-cuda12-b11960 /app /opt/llama
+ENV COMPUTE_CAPABILITY=sm70
+
+FROM sm70 AS v100
 
 FROM ${GPU}
-ARG GPU
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -27,7 +32,7 @@ ENV USER=app
 
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
-RUN uv sync --locked --no-dev --no-cache --extra "$GPU"
+RUN uv sync --locked --no-dev --no-cache --extra "$COMPUTE_CAPABILITY"
 COPY config config
 COPY src src
 

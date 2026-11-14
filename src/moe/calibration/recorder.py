@@ -15,7 +15,7 @@ TOP_LOGPROBS = 32
 # Kept neurons are the fewest whose squared contribution reaches a coverage of the layer total.
 COVERAGES = (0.6, 0.7, 0.8, 0.9, 0.95)
 # Bounds the peak memory of the contribution sort and the full-vocabulary logits.
-CHUNK_TOKENS = {GPU.H100: 4096, GPU.V100: 1024}
+CHUNK_TOKENS = {GPU.H100: 4096, GPU.V100: 1024, GPU.A100: 2048}
 SHARED_SIZES = (256, 512, 1024, 2048)  # Candidate shared expert widths.
 
 

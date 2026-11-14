@@ -53,7 +53,7 @@ V100_ARGS = [
     json.dumps({"layer_execution": {"compressed_tensors_turbomind": True}}),
 ]
 # FlashAttention 3 needs BF16 output with an FP8 KV cache, but the runs stay in FP16.
-H100_ARGS = [
+DEFAULT_ARGS = [
     "--attention-backend",
     "FLASHINFER",
     "--gpu-memory-utilization",
@@ -141,7 +141,7 @@ def _build_vllm_command(*, store: Store) -> list[str]:
         MODEL_NAME,
         "--port",
         str(PORT),
-        # The V100 has no BF16, so both GPUs use FP16 to stay comparable.
+        # The V100 has no BF16, so all GPUs use FP16 to stay comparable.
         "--dtype",
         "half",
         "--kv-cache-dtype",
@@ -154,6 +154,8 @@ def _build_vllm_command(*, store: Store) -> list[str]:
         str(store.context),
         "--max-num-seqs",
         str(store.slots),
+        "--tensor-parallel-size",
+        str(store.tensor_parallel),
         "--reasoning-parser",
         "qwen3",
         "--enable-auto-tool-choice",
@@ -162,7 +164,7 @@ def _build_vllm_command(*, store: Store) -> list[str]:
         "--trust-remote-code",
         "--language-model-only",
     ]
-    command += V100_ARGS if store.gpu is GPU.V100 else H100_ARGS
+    command += V100_ARGS if store.gpu is GPU.V100 else DEFAULT_ARGS
     command += ["--override-generation-config", json.dumps({"min_p": store.min_p})]
     if store.mtp is not None:
         speculative = {
