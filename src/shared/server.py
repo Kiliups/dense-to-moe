@@ -56,8 +56,6 @@ V100_ARGS = [
 DEFAULT_ARGS = [
     "--attention-backend",
     "FLASHINFER",
-    "--gpu-memory-utilization",
-    "0.95",
     # faster re-read of long agent contexts
     "--max-num-batched-tokens",
     "16384",
