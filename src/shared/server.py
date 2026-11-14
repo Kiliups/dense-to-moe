@@ -53,7 +53,15 @@ V100_ARGS = [
     json.dumps({"layer_execution": {"compressed_tensors_turbomind": True}}),
 ]
 # FlashAttention 3 needs BF16 output with an FP8 KV cache, but the runs stay in FP16.
-H100_ARGS = ["--attention-backend", "FLASHINFER"]
+H100_ARGS = [
+    "--attention-backend",
+    "FLASHINFER",
+    "--gpu-memory-utilization",
+    "0.95",
+    # faster re-read of long agent contexts
+    "--max-num-batched-tokens",
+    "16384",
+]
 
 
 def _download_model(*, store: Store) -> None:

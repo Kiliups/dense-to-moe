@@ -1,9 +1,11 @@
 percentage = 100
 seed = 42
 
-# Agent tasks run after the others with these slots, as each sample holds a sandbox.
+# Agent tasks run after the others with these slots, as each sample holds a sandbox. They stay below
+# the vLLM slots because each live sample keeps a long context (~90k tokens on average) in the KV
+# cache, and too many evict each other's cached prefixes (seen with 16 on 2026-11-09).
 [v100]
 agent_slots = 2
 
 [h100]
-agent_slots = 10
+agent_slots = 12
