@@ -19,11 +19,12 @@ from inspect_ai.log import (
     read_eval_log_sample_summaries,
     read_eval_log_samples,
 )
-from transformers import AutoConfig, AutoModelForImageTextToText, AutoTokenizer
+from transformers import AutoConfig, AutoModelForImageTextToText, AutoTokenizer, DynamicCache
 
 # Top log-probs per token, since the full vocabulary is too big to store.
 TOP_LOGPROBS = 32
-# Tokens per lm_head call, since the full-vocabulary logits of a whole sample don't fit.
+# Tokens per forward and lm_head call, since a long sample's activations and full-vocabulary
+# logits don't fit at once.
 LOGITS_CHUNK = 4096
 # One layer's active neurons for one chosen token.
 LAYER_TYPE = pa.struct(
@@ -123,7 +124,7 @@ def register_active_neuron_hooks(
     positions: list[int],
     contribution_threshold: float,
 ) -> Iterator[dict[int, ActiveNeurons]]:
-    # Hooks for one sample's forward, so each knows its positions and nothing outlives the block.
+    # Hooks for one chunk's forward, so each knows its positions and nothing outlives the block.
     # Yields per layer its ActiveNeurons, filled by the forward in layer order.
     down_projs = [m for name, m in llm.named_modules() if name.endswith("mlp.down_proj")]
     layers: dict[int, ActiveNeurons] = {}
@@ -163,18 +164,43 @@ def register_active_neuron_hooks(
             handle.remove()
 
 
-def run_inference(*, llm: Any, tokens: list[int]) -> tuple[np.ndarray, np.ndarray]:  # noqa: ANN401
-    # One forward over the whole sequence, which also runs any registered hooks.
+def run_inference(
+    *,
+    llm: Any,  # noqa: ANN401
+    tokens: list[int],
+    positions: list[int],
+    contribution_threshold: float,
+) -> tuple[np.ndarray, np.ndarray, dict[int, ActiveNeurons]]:
+    # The sequence in chunks through the cache, so memory stays bounded however long it is.
+    cache = DynamicCache(config=llm.config.get_text_config())
+    top, chunks = [], []
     with torch.inference_mode():
-        hidden = llm.model(input_ids=torch.tensor([tokens], device="cuda")).last_hidden_state[0]
-        top = [
-            llm.lm_head(h).float().log_softmax(dim=-1).topk(TOP_LOGPROBS)
-            for h in hidden.split(LOGITS_CHUNK)
-        ]
+        for start in range(0, len(tokens), LOGITS_CHUNK):
+            chunk = tokens[start : start + LOGITS_CHUNK]
+            chunk_positions = [p - start for p in positions if start <= p < start + len(chunk)]
+            # The forward fills layers with the chunk's chosen tokens' active neurons on the way.
+            with register_active_neuron_hooks(
+                llm=llm, positions=chunk_positions, contribution_threshold=contribution_threshold
+            ) as layers:
+                hidden = llm.model.language_model(
+                    input_ids=torch.tensor([chunk], device="cuda"),
+                    past_key_values=cache,
+                    use_cache=True,
+                ).last_hidden_state[0]
+            chunks.append(layers)
+            top.append(llm.lm_head(hidden).float().log_softmax(dim=-1).topk(TOP_LOGPROBS))
     # Per token, the top log-probs and their token ids.
     values = torch.cat([t.values for t in top]).cpu().numpy()
     indices = torch.cat([t.indices for t in top]).int().cpu().numpy()
-    return values, indices
+    layers = {
+        layer: ActiveNeurons(
+            covered=torch.cat([chunk[layer].covered for chunk in chunks]),
+            active_count=torch.cat([chunk[layer].active_count for chunk in chunks]),
+            neuron_ids=torch.cat([chunk[layer].neuron_ids for chunk in chunks]),
+        )
+        for layer in chunks[0]
+    }
+    return values, indices, layers
 
 
 def neurons_schema(*, num_layers: int) -> pa.Schema:
@@ -282,11 +308,12 @@ def replay_run(  # noqa: PLR0913
             tokens, prompt_tokens = tokenize(tokenizer=tokenizer, event=final_event(sample=sample))
             answer = range(prompt_tokens, len(tokens))
             positions = choose_positions(seed=sample.uuid, answer=answer, count=count)
-            # The forward fills layers with the chosen tokens' active neurons on the way.
-            with register_active_neuron_hooks(
-                llm=llm, positions=positions, contribution_threshold=contribution_threshold
-            ) as layers:
-                values, indices = run_inference(llm=llm, tokens=tokens)
+            values, indices, layers = run_inference(
+                llm=llm,
+                tokens=tokens,
+                positions=positions,
+                contribution_threshold=contribution_threshold,
+            )
             logits[f"{sample.uuid}.token_ids"] = np.array(tokens, dtype=np.int32)
             logits[f"{sample.uuid}.values"] = values
             logits[f"{sample.uuid}.indices"] = indices

@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from rich import box
 from rich.console import Console
 from rich.table import Table
@@ -17,11 +19,14 @@ def main() -> None:
     calibration = Calibration()
     calibration.execute()
 
+    # The large outputs go to data, so logs stays small enough to sync.
+    data_dir = Path("data") / store.run_dir.relative_to("logs")
+    data_dir.mkdir(parents=True)
     logger.info("replaying %s with %s", store.run_dir, store.model)
     replay = replay_run(
         model=store.model,
         log_dir=store.run_dir / "logs",
-        out_dir=store.run_dir,
+        out_dir=data_dir,
         contribution_threshold=calibration.config.contribution_threshold,
         activation_tokens=calibration.config.activation_tokens,
         shared_threshold=calibration.config.shared_threshold,
@@ -42,7 +47,7 @@ def main() -> None:
     logger.info("clustering the routed neurons of %s", replay.neurons_path)
     num_experts, experts_per_token, active_neurons = choose_experts(
         neurons_path=replay.neurons_path,
-        path=store.run_dir / "experts.json",
+        path=data_dir / "experts.json",
         shared_neuron_ids=replay.shared_neuron_ids,
         neurons_per_layer=replay.neurons_per_layer,
         candidates=calibration.config.expert_candidates,
