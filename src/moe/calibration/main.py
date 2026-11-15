@@ -3,6 +3,7 @@ from rich.console import Console
 from rich.table import Table
 
 from moe.calibration.calibration import Calibration
+from moe.calibration.clustering import choose_experts
 from moe.calibration.replay import replay_run
 from shared.store import Backend
 from shared.utils import Config, logger, prepare_run
@@ -37,6 +38,25 @@ def main() -> None:
     console = Console(record=True)
     console.print(table)
     console.save_text(str(store.run_dir / "logs" / "experts.md"))
+
+    logger.info("clustering the routed neurons of %s", replay.neurons_path)
+    num_experts, experts_per_token, active_neurons = choose_experts(
+        neurons_path=replay.neurons_path,
+        path=store.run_dir / "experts.json",
+        shared_neuron_ids=replay.shared_neuron_ids,
+        neurons_per_layer=replay.neurons_per_layer,
+        candidates=calibration.config.expert_candidates,
+        coverage=calibration.config.expert_coverage,
+    )
+    layers = len(replay.shared_neuron_ids)
+    active_params = replay.non_ffn_params + replay.params_per_neuron * active_neurons * layers
+    logger.info(
+        "chose %d experts with %d per token active which means %.0f active neurons per token and layer, %.1fB active",
+        num_experts,
+        experts_per_token,
+        active_neurons,
+        active_params / 1e9,
+    )
 
 
 if __name__ == "__main__":

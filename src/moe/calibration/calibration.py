@@ -33,6 +33,8 @@ class CalibrationConfig:
     contribution_threshold: float
     activation_tokens: int
     shared_threshold: float
+    expert_candidates: list[int]
+    expert_coverage: float
 
 
 class Calibration(TaskRunner):

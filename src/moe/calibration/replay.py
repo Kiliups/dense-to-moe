@@ -49,6 +49,10 @@ class ReplayResult:
     # Per layer, the uids of the shared expert's neurons.
     shared_neuron_ids: list[list[int]]
     neurons_per_layer: int
+    # One row each of gate_proj and up_proj and one column of down_proj.
+    params_per_neuron: int
+    # The params every token runs outside the FFNs, without the vision tower that only images run.
+    non_ffn_params: int
     # Per layer, the mean number of active neurons per captured token.
     mean_active_neurons: list[float]
 
@@ -310,5 +314,11 @@ def replay_run(  # noqa: PLR0913
         neurons_path=neurons_path,
         shared_neuron_ids=shared_neuron_ids,
         neurons_per_layer=text_config.intermediate_size,
+        params_per_neuron=3 * text_config.hidden_size,
+        non_ffn_params=sum(
+            param.numel()
+            for name, param in llm.named_parameters()
+            if ".mlp." not in name and "visual" not in name
+        ),
         mean_active_neurons=(active_counts.sum(dim=1) / captured_tokens).tolist(),
     )
