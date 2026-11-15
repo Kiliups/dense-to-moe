@@ -18,6 +18,9 @@ sm70 = [
 ]
 sm80 = [
     "vllm>=0.33.0",
+    # Transformers' fast kernels for Qwen3.5's linear attention. Both need sm_75 or newer.
+    "causal-conv1d==1.7.0",
+    "flash-linear-attention>=0.6.0",
 ]
 
 [dependency-groups]
@@ -27,6 +30,16 @@ dev = [
 
 [tool.uv]
 conflicts = [[{ extra = "sm70" }, { extra = "sm80" }]]
+
+# causal-conv1d has no wheel for our torch, so it compiles against the runtime torch.
+[tool.uv.extra-build-dependencies]
+causal-conv1d = [{ requirement = "torch", match-runtime = true }, "ninja"]
+
+# Its build needs CUDA, which locking without a GPU lacks.
+[[tool.uv.dependency-metadata]]
+name = "causal-conv1d"
+version = "1.7.0"
+requires-dist = ["torch", "packaging", "ninja"]
 
 [tool.ruff]
 line-length = 100
