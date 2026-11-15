@@ -89,6 +89,8 @@ class TaskRunner(ABC):
             model_base_url=BASE_URL,
             model_args={"api_key": "local", "client_timeout": CLIENT_TIMEOUT},
             retry_on_error=1,
+            fail_on_error=False,
+            score_on_error=True,
             log_model_api=self._log_model_api,
             max_tasks=slots,
             max_samples=slots,

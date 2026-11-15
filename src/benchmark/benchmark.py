@@ -1,15 +1,15 @@
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import override
+from typing import Any, override
 
 from inspect_ai import Task, task_with
-from inspect_ai.agent import react
+from inspect_ai.agent import Agent, as_solver, react
 from inspect_ai.log import EvalLog
 from inspect_ai.model import ChatMessage, ChatMessageUser, CompactionEdit, Model
 from inspect_ai.solver import Generate, Solver, TaskState, generate, solver
 from inspect_ai.tool import ToolInfo, bash, python, update_plan
-from inspect_ai.util import sandbox
+from inspect_ai.util import sandbox, time_limit
 from inspect_harbor import (
     datacurve_deep_swe_1_1,
     gpqa_diamond,
@@ -22,6 +22,7 @@ from shared.tasks import TaskRunner
 from shared.utils import Config, load_module_config
 
 AGENT_TASKS = {terminal_bench_2_1.__name__, datacurve_deep_swe_1_1.__name__}
+AGENT_TIMEOUT_FACTOR = 8
 
 
 class _CompactionEdit(CompactionEdit):
@@ -43,6 +44,10 @@ class BenchmarkConfig:
     max_samples: int | None = None
 
 
+def _agent_timeout(*, metadata: dict[str, Any] | None) -> float | None:
+    return (metadata or {}).get("harbor_config", {}).get("agent", {}).get("timeout_sec")
+
+
 def _is_agent_task(*, task: Task) -> bool:
     return task.name.split("/")[-1] in AGENT_TASKS
 
@@ -56,7 +61,7 @@ class Benchmark(TaskRunner):
     def prepare_tasks(self) -> None:
         super().prepare_tasks()
         self._prepared_tasks = [self._limit_samples(task=task) for task in self._prepared_tasks]
-        self._prepared_tasks = [self._with_compaction(task=task) for task in self._prepared_tasks]
+        self._prepared_tasks = [self._with_agent(task=task) for task in self._prepared_tasks]
 
     def run(self) -> list[EvalLog]:
         # Agent tasks run after the others and with fewer slots.
@@ -67,15 +72,14 @@ class Benchmark(TaskRunner):
             *(self._eval(tasks=agent_tasks, slots=self._config.agent_slots) if agent_tasks else []),
         ]
 
-    def _with_compaction(self, *, task: Task) -> Task:
+    def _with_agent(self, *, task: Task) -> Task:
         if not _is_agent_task(task=task):
             return task
-        # Same agent as inspect_harbor builds, with the compaction that can't run out of options.
         agent = react(
             tools=[bash(timeout=300), python(timeout=300), update_plan()],
-            compaction=_CompactionEdit(),
+            compaction=_CompactionEdit(threshold=0.8),
         )
-        return task_with(task, solver=agent)
+        return task_with(task, solver=self._limit_agent_time(agent=agent))
 
     def _limit_samples(self, *, task: Task) -> Task:
         total = len(task.dataset)
@@ -83,7 +87,10 @@ class Benchmark(TaskRunner):
             math.ceil(total * self._config.percentage / 100), self._config.max_samples or total
         )
         task.dataset.shuffle(seed=self._config.seed)
-        return task_with(task, dataset=task.dataset[:count])
+        dataset = task.dataset[:count]
+        # The longest samples start first so that they don't hold up the end of the run.
+        dataset.sort(reverse=True, key=lambda sample: _agent_timeout(metadata=sample.metadata) or 0)
+        return task_with(task, dataset=dataset)
 
     def _tasks(self) -> list[Callable[[], Task]]:
         # TODO: terminal bench science and Job Bench  # noqa: FIX002, TD002, TD003
@@ -98,5 +105,17 @@ class Benchmark(TaskRunner):
         async def solve(state: TaskState, generate: Generate) -> TaskState:  # noqa: ARG001, PLR0917
             await sandbox().write_file("/logs/agent/output.txt", state.output.completion)
             return state
+
+        return solve
+
+    @solver
+    def _limit_agent_time(self, *, agent: Agent) -> Solver:
+        run_agent = as_solver(agent)
+
+        # Inspect still scores a sample whose limit runs out.
+        async def solve(state: TaskState, generate: Generate) -> TaskState:  # noqa: PLR0917
+            timeout = _agent_timeout(metadata=state.metadata)
+            with time_limit(None if timeout is None else AGENT_TIMEOUT_FACTOR * timeout):
+                return await run_agent(state, generate)
 
         return solve
