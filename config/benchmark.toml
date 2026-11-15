@@ -8,7 +8,7 @@ seed = 42
 agent_slots = 2
 
 [h100]
-agent_slots = 12
+agent_slots = 14
 
 [a100]
 agent_slots = 20
