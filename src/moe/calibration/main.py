@@ -1,9 +1,5 @@
 from pathlib import Path
 
-from rich import box
-from rich.console import Console
-from rich.table import Table
-
 from moe.calibration.calibration import Calibration
 from moe.calibration.clustering import choose_experts
 from moe.calibration.replay import replay_run
@@ -31,18 +27,6 @@ def main() -> None:
         activation_tokens=calibration.config.activation_tokens,
         shared_threshold=calibration.config.shared_threshold,
     )
-    table = Table("Layer", "Neurons", "Mean active/token", "Shared", box=box.MARKDOWN)
-    for layer in range(len(replay.shared_neuron_ids)):
-        table.add_row(
-            str(layer),
-            str(replay.neurons_per_layer),
-            f"{replay.mean_active_neurons[layer]:.1f}",
-            str(len(replay.shared_neuron_ids[layer])),
-        )
-    # Recorded, so the log dir keeps the same Markdown table as the console.
-    console = Console(record=True)
-    console.print(table)
-    console.save_text(str(store.run_dir / "logs" / "experts.md"))
 
     logger.info("clustering the routed neurons of %s", replay.neurons_path)
     num_experts, experts_per_token, active_neurons = choose_experts(

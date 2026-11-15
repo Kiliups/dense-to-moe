@@ -1,7 +1,9 @@
 import copy
 import json
 import random
+import zipfile
 from collections.abc import Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
@@ -19,6 +21,9 @@ from inspect_ai.log import (
     read_eval_log_sample_summaries,
     read_eval_log_samples,
 )
+from rich import box
+from rich.console import Console
+from rich.table import Table
 from transformers import AutoConfig, AutoModelForImageTextToText, AutoTokenizer, DynamicCache
 
 # Top log-probs per token, since the full vocabulary is too big to store.
@@ -54,8 +59,6 @@ class ReplayResult:
     params_per_neuron: int
     # The params every token runs outside the FFNs, without the vision tower that only images run.
     non_ffn_params: int
-    # Per layer, the mean number of active neurons per captured token.
-    mean_active_neurons: list[float]
 
 
 def layer_column(*, layer: int) -> str:
@@ -216,13 +219,14 @@ def neurons_schema(*, num_layers: int) -> pa.Schema:
 
 def save_neurons(  # noqa: PLR0913
     *,
+    pool: ThreadPoolExecutor,
     writer: pq.ParquetWriter,
     sample: str | None,
     tokenizer: Any,  # noqa: ANN401
     tokens: list[int],
     positions: list[int],
     layers: dict[int, ActiveNeurons],
-) -> None:
+) -> Future[None]:
     # One row per chosen token, with one column per layer.
     # One copy to the CPU per field, ordered by layer and then token.
     covered = torch.stack([active.covered for active in layers.values()]).round(decimals=3)
@@ -251,7 +255,14 @@ def save_neurons(  # noqa: PLR0913
         "text": [tokenizer.decode([tokens[position]]) for position in positions],
         **columns,
     }
-    writer.write_table(pa.table(rows, schema=writer.schema))
+    return pool.submit(writer.write_table, pa.table(rows, schema=writer.schema))
+
+
+def save_logits(*, file: zipfile.ZipFile, logits: dict[str, np.ndarray]) -> None:
+    # The entries np.savez writes, so np.load reads the file as before.
+    for name, array in logits.items():
+        with file.open(f"{name}.npy", "w", force_zip64=True) as entry:
+            np.lib.format.write_array(entry, array)
 
 
 def neuron_uid(*, layer: int, neuron: int, neurons_per_layer: int) -> int:
@@ -295,9 +306,12 @@ def replay_run(  # noqa: PLR0913
     captured_tokens = 0
     # One file each for neurons and logits, since many small files are slow on the share.
     writer = pq.ParquetWriter(
-        neurons_path, neurons_schema(num_layers=text_config.num_hidden_layers)
+        neurons_path, neurons_schema(num_layers=text_config.num_hidden_layers), compression="zstd"
     )
-    logits: dict[str, np.ndarray] = {}
+    logits_file = zipfile.ZipFile(out_dir / "logits.npz", "w")
+    # One thread writes both sample by sample, so the replay doesn't wait on the share.
+    pool = ThreadPoolExecutor(max_workers=1)
+    writes: list[Future[None]] = []
 
     for info in list_eval_logs(str(log_dir)):
         for sample in read_eval_log_samples(
@@ -314,10 +328,12 @@ def replay_run(  # noqa: PLR0913
                 positions=positions,
                 contribution_threshold=contribution_threshold,
             )
+            logits: dict[str, np.ndarray] = {}
             logits[f"{sample.uuid}.token_ids"] = np.array(tokens, dtype=np.int32)
             logits[f"{sample.uuid}.values"] = values
             logits[f"{sample.uuid}.indices"] = indices
-            save_neurons(
+            write = save_neurons(
+                pool=pool,
                 writer=writer,
                 sample=sample.uuid,
                 tokenizer=tokenizer,
@@ -325,11 +341,10 @@ def replay_run(  # noqa: PLR0913
                 positions=positions,
                 layers=layers,
             )
+            writes += [write, pool.submit(save_logits, file=logits_file, logits=logits)]
             for layer, active in layers.items():
                 active_counts[layer] += active.neuron_ids.bincount(minlength=active_counts.shape[1])
             captured_tokens += len(positions)
-    writer.close()
-    np.savez(out_dir / "logits.npz", **logits)
 
     shared_neuron_ids = save_shared_expert(
         path=out_dir / "shared_expert.json",
@@ -337,6 +352,24 @@ def replay_run(  # noqa: PLR0913
         tokens=captured_tokens,
         shared_threshold=shared_threshold,
     )
+    table = Table("Layer", "Neurons", "Mean active/token", "Shared", box=box.MARKDOWN)
+    for layer in range(len(shared_neuron_ids)):
+        table.add_row(
+            str(layer),
+            str(text_config.intermediate_size),
+            f"{active_counts[layer].sum() / captured_tokens:.1f}",
+            str(len(shared_neuron_ids[layer])),
+        )
+    # Recorded, so the log dir keeps the same Markdown table as the console.
+    console = Console(record=True)
+    console.print(table)
+    console.save_text(str(log_dir / "experts.md"))
+    # Printed first, since this waits for the queued writes and raises a failed one's error.
+    pool.shutdown()
+    for write in writes:
+        write.result()
+    writer.close()
+    logits_file.close()
     return ReplayResult(
         neurons_path=neurons_path,
         shared_neuron_ids=shared_neuron_ids,
@@ -347,5 +380,4 @@ def replay_run(  # noqa: PLR0913
             for name, param in llm.named_parameters()
             if ".mlp." not in name and "visual" not in name
         ),
-        mean_active_neurons=(active_counts.sum(dim=1) / captured_tokens).tolist(),
     )
