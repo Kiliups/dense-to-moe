@@ -6,7 +6,7 @@
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
-      python = pkgs.python313;
+      python = pkgs.python312;
     in
     {
       devShells.${system}.default = pkgs.mkShell {
@@ -18,6 +18,10 @@
         env = {
           UV_PYTHON = "${python}/bin/python";
           UV_PYTHON_DOWNLOADS = "never";
+          LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [
+            pkgs.stdenv.cc.cc.lib
+            pkgs.zlib
+          ];
         };
       };
     };

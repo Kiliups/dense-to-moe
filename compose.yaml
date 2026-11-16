@@ -1,0 +1,29 @@
+services:
+  app:
+    image: dense-to-moe:${GPU:?set GPU=v100, GPU=a100 or GPU=h100, or use make}
+    build:
+      context: .
+      args:
+        GPU: ${GPU}
+      labels:
+        - project=dense-to-moe
+    labels:
+      - project=dense-to-moe
+    environment:
+      - GPU=${GPU}
+      - HF_TOKEN=${HF_TOKEN:-}
+      - STORAGE_DIR=/storage
+    user: ${APP_UID:?use make}:${APP_GID:?use make}
+    group_add:
+      - ${DOCKER_GID:?use make}
+    runtime: nvidia
+    network_mode: host
+    ipc: host
+    ulimits:
+      memlock: -1
+    volumes:
+      - ${STORAGE_DIR:-.}:/storage
+      # Compile caches are per GPU. All of ~/.cache persists, e.g. Harbor's task cache too.
+      - ${CACHE_DIR:-./.cache}/${GPU}:/home/app/.cache
+      - ${STORAGE_DIR:-.}/.cache/huggingface:/home/app/.cache/huggingface
+      - /var/run/docker.sock:/var/run/docker.sock

@@ -1,0 +1,10 @@
+.cache
+.direnv
+.env
+.git
+.ruff_cache
+.venv
+__pycache__
+data
+docs
+logs
