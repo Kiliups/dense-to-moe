@@ -1,6 +1,7 @@
 import copy
 import json
 import random
+import time
 import zipfile
 from collections.abc import Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -26,17 +27,23 @@ from rich.console import Console
 from rich.table import Table
 from transformers import AutoConfig, AutoModelForImageTextToText, AutoTokenizer, DynamicCache
 
+from shared.utils import logger
+
 # Top log-probs per token, since the full vocabulary is too big to store.
 TOP_LOGPROBS = 32
 # Tokens per forward and lm_head call, since a long sample's activations and full-vocabulary
 # logits don't fit at once.
 LOGITS_CHUNK = 4096
+# The quantile of the layers that sets the shared expert size, below 1 so outlier layers don't.
+SHARED_LAYER_QUANTILE = 0.95
 # One layer's active neurons for one chosen token.
 LAYER_TYPE = pa.struct(
     [
         ("covered", pa.float16()),
         ("active_count", pa.uint16()),
         ("neuron_ids", pa.list_(pa.uint16())),
+        # Per kept neuron, its share of the token's contribution, in the order of neuron_ids.
+        ("contributions", pa.list_(pa.float16())),
     ]
 )
 
@@ -47,6 +54,7 @@ class ActiveNeurons:
     covered: torch.Tensor  # [chosen tokens]
     active_count: torch.Tensor  # [chosen tokens]
     neuron_ids: torch.Tensor  # every token's ids, flattened in token order
+    contributions: torch.Tensor  # their contribution shares, in the same order
 
 
 @dataclass(frozen=True)
@@ -105,13 +113,24 @@ def tokenize(*, tokenizer: Any, event: ModelEvent) -> tuple[list[int], int]:  # 
     return template(messages), len(prompt)
 
 
-def tokens_per_sample(*, log_dir: Path, activation_tokens: int) -> int:
-    samples = sum(
+def count_samples(*, log_dir: Path) -> int:
+    # The samples without error, which are the ones the replay runs.
+    return sum(
         not sample.error
         for info in list_eval_logs(str(log_dir))
         for sample in read_eval_log_sample_summaries(info)
     )
-    return activation_tokens // samples
+
+
+def log_when_written(*, write: Future[None], message: str) -> Future[None]:
+    # Logged from the writer thread once the write lands, so a stalled share shows in the log.
+    # Future calls its callbacks with a positional argument.
+    def log(done: Future[None]) -> None:  # noqa: PLR0917
+        if not done.exception():
+            logger.info(message)
+
+    write.add_done_callback(log)
+    return write
 
 
 def choose_positions(*, seed: str | None, answer: range, count: int) -> list[int]:
@@ -136,8 +155,9 @@ def register_active_neuron_hooks(
     def hook(down_proj: torch.nn.Module, args: tuple[torch.Tensor], layer: int) -> None:  # noqa: PLR0917
         # Only the chosen tokens, since the hook sees the whole sequence.
         activations = args[0][0][positions].float()  # [chosen tokens, num_neurons]
-        # A neuron's contribution is its |activation| times the norm of its down_proj column.
-        contribution = activations.abs() * down_proj.weight.float().norm(dim=0)
+        # A neuron's contribution is its activation times the norm of its down_proj column, squared,
+        # since the error of dropping neurons grows with their squared outputs, not their sum.
+        contribution = (activations * down_proj.weight.float().norm(dim=0)).square()
 
         # Rows are tokens and columns are neurons, so every step works per token over dim 1.
         # Rank neurons by contribution (sort uses the last dim by default)
@@ -153,8 +173,10 @@ def register_active_neuron_hooks(
 
         # Per token, its first neurons_per_token sorted neurons, flattened in token order
         rank = torch.arange(sorted_neuron_ids.shape[1], device=sorted_neuron_ids.device)
-        kept_neuron_ids = sorted_neuron_ids[rank < neurons_per_token[:, None]]
-        layers[layer] = ActiveNeurons(covered, neurons_per_token, kept_neuron_ids)
+        is_kept = rank < neurons_per_token[:, None]
+        layers[layer] = ActiveNeurons(
+            covered, neurons_per_token, sorted_neuron_ids[is_kept], contribution_share[is_kept]
+        )
 
     handles = [
         down_proj.register_forward_pre_hook(partial(hook, layer=layer))
@@ -200,6 +222,7 @@ def run_inference(
             covered=torch.cat([chunk[layer].covered for chunk in chunks]),
             active_count=torch.cat([chunk[layer].active_count for chunk in chunks]),
             neuron_ids=torch.cat([chunk[layer].neuron_ids for chunk in chunks]),
+            contributions=torch.cat([chunk[layer].contributions for chunk in chunks]),
         )
         for layer in chunks[0]
     }
@@ -235,6 +258,8 @@ def save_neurons(  # noqa: PLR0913
     counts = counts.to(torch.uint16).cpu().numpy()
     neuron_ids = torch.cat([active.neuron_ids for active in layers.values()])
     neuron_ids = neuron_ids.to(torch.uint16).cpu().numpy()
+    contributions = torch.cat([active.contributions for active in layers.values()])
+    contributions = contributions.half().cpu().numpy()
     # int32, since Arrow list offsets are int32 and uint16 would overflow.
     offsets = np.insert(counts.cumsum(dtype=np.int32), 0, 0)
     n = len(positions)
@@ -244,6 +269,7 @@ def save_neurons(  # noqa: PLR0913
                 covered[layer],
                 counts[layer],
                 pa.ListArray.from_arrays(offsets[layer * n : (layer + 1) * n + 1], neuron_ids),
+                pa.ListArray.from_arrays(offsets[layer * n : (layer + 1) * n + 1], contributions),
             ],
             fields=list(LAYER_TYPE),
         )
@@ -270,16 +296,20 @@ def neuron_uid(*, layer: int, neuron: int, neurons_per_layer: int) -> int:
 
 
 def save_shared_expert(
-    *, path: Path, active_counts: torch.Tensor, tokens: int, shared_threshold: float
+    *, path: Path, active_counts: torch.Tensor, above_threshold: torch.Tensor
 ) -> list[list[int]]:
-    # Per layer, the neurons active for at least shared_threshold of the captured tokens.
-    is_shared = active_counts >= shared_threshold * tokens  # [num_layers, num_neurons]
+    # One size for all layers: the largest power of 2 up to the SHARED_LAYER_QUANTILE of the
+    # layers' counts of neurons above the shared threshold, so a few outlier layers don't set it.
+    widest = int(above_threshold.float().quantile(SHARED_LAYER_QUANTILE))
+    size = 2 ** (widest.bit_length() - 1) if widest else 0
+    # Per layer, its size most often active neurons in id order.
+    shared = active_counts.topk(size, dim=1).indices.sort(dim=1).values
     layers = [
         [
-            neuron_uid(layer=layer, neuron=neuron, neurons_per_layer=is_shared.shape[1])
-            for neuron in neurons.nonzero().flatten().tolist()
+            neuron_uid(layer=layer, neuron=neuron, neurons_per_layer=active_counts.shape[1])
+            for neuron in neurons.tolist()
         ]
-        for layer, neurons in enumerate(is_shared)
+        for layer, neurons in enumerate(shared)
     ]
     path.write_text(json.dumps({"count": [len(ids) for ids in layers], "neuron_ids": layers}))
     return layers
@@ -297,7 +327,9 @@ def replay_run(  # noqa: PLR0913
     tokenizer = AutoTokenizer.from_pretrained(model)
     llm = load_model(model=model)
     neurons_path = out_dir / "neurons.parquet"
-    count = tokens_per_sample(log_dir=log_dir, activation_tokens=activation_tokens)
+    samples = count_samples(log_dir=log_dir)
+    count = activation_tokens // samples
+    logger.info("replaying %d samples with up to %d chosen tokens each", samples, count)
     # Per layer and neuron, the number of captured tokens it was active for.
     text_config = llm.config.get_text_config()
     active_counts = torch.zeros(
@@ -312,6 +344,7 @@ def replay_run(  # noqa: PLR0913
     # One thread writes both sample by sample, so the replay doesn't wait on the share.
     pool = ThreadPoolExecutor(max_workers=1)
     writes: list[Future[None]] = []
+    replayed = 0
 
     for info in list_eval_logs(str(log_dir)):
         for sample in read_eval_log_samples(
@@ -319,6 +352,7 @@ def replay_run(  # noqa: PLR0913
         ):
             if sample.error:
                 continue
+            start = time.perf_counter()
             tokens, prompt_tokens = tokenize(tokenizer=tokenizer, event=final_event(sample=sample))
             answer = range(prompt_tokens, len(tokens))
             positions = choose_positions(seed=sample.uuid, answer=answer, count=count)
@@ -327,6 +361,19 @@ def replay_run(  # noqa: PLR0913
                 tokens=tokens,
                 positions=positions,
                 contribution_threshold=contribution_threshold,
+            )
+            seconds = time.perf_counter() - start
+            replayed += 1
+            progress = f"{replayed}/{samples} ({sample.uuid})"
+            logger.info(
+                "replayed sample %s: %d tokens, %d chosen, %.0f active neurons per token and "
+                "layer in %.0fs (%.0f tokens/s)",
+                progress,
+                len(tokens),
+                len(positions),
+                torch.stack([active.active_count for active in layers.values()]).float().mean(),
+                seconds,
+                len(tokens) / seconds,
             )
             logits: dict[str, np.ndarray] = {}
             logits[f"{sample.uuid}.token_ids"] = np.array(tokens, dtype=np.int32)
@@ -341,23 +388,38 @@ def replay_run(  # noqa: PLR0913
                 positions=positions,
                 layers=layers,
             )
-            writes += [write, pool.submit(save_logits, file=logits_file, logits=logits)]
+            writes += [
+                log_when_written(write=write, message=f"wrote the neurons of sample {progress}"),
+                log_when_written(
+                    write=pool.submit(save_logits, file=logits_file, logits=logits),
+                    message=f"wrote the logits of sample {progress}",
+                ),
+            ]
             for layer, active in layers.items():
                 active_counts[layer] += active.neuron_ids.bincount(minlength=active_counts.shape[1])
             captured_tokens += len(positions)
 
+    # Per layer, how many neurons are active for at least shared_threshold of the captured tokens.
+    above_threshold = (active_counts >= shared_threshold * captured_tokens).sum(dim=1)
     shared_neuron_ids = save_shared_expert(
         path=out_dir / "shared_expert.json",
         active_counts=active_counts,
-        tokens=captured_tokens,
-        shared_threshold=shared_threshold,
+        above_threshold=above_threshold,
     )
-    table = Table("Layer", "Neurons", "Mean active/token", "Shared", box=box.MARKDOWN)
+    table = Table(
+        "Layer",
+        "Neurons",
+        "Mean active/token",
+        "Shared above threshold",
+        "Shared",
+        box=box.MARKDOWN,
+    )
     for layer in range(len(shared_neuron_ids)):
         table.add_row(
             str(layer),
             str(text_config.intermediate_size),
             f"{active_counts[layer].sum() / captured_tokens:.1f}",
+            str(int(above_threshold[layer])),
             str(len(shared_neuron_ids[layer])),
         )
     # Recorded, so the log dir keeps the same Markdown table as the console.
@@ -365,6 +427,7 @@ def replay_run(  # noqa: PLR0913
     console.print(table)
     console.save_text(str(log_dir / "experts.md"))
     # Printed first, since this waits for the queued writes and raises a failed one's error.
+    logger.info("waiting for %d queued writes", sum(not write.done() for write in writes))
     pool.shutdown()
     for write in writes:
         write.result()

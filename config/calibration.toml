@@ -3,7 +3,7 @@ contribution_threshold = 0.90
 activation_tokens = 50_000
 shared_threshold = 0.90
 expert_candidates = [32, 64, 128]
-# k is the fewest experts per token that cover this share of a token's kept routed neurons,
+# k is the fewest experts per token that cover this share of a token's kept routed contribution,
 # for this share of the tokens.
 expert_coverage = 0.95
 
