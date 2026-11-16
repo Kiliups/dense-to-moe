@@ -1,5 +1,5 @@
 seed = 42
-contribution_threshold = 0.90
+contribution_threshold = 0.99
 activation_tokens = 50_000
 shared_threshold = 0.90
 expert_candidates = [32, 64, 128]

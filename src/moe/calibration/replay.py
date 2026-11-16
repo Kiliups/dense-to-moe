@@ -1,5 +1,6 @@
 import copy
 import json
+import os
 import random
 import time
 import zipfile
@@ -9,7 +10,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 import numpy as np
 import pyarrow as pa
@@ -244,6 +245,7 @@ def save_neurons(  # noqa: PLR0913
     *,
     pool: ThreadPoolExecutor,
     writer: pq.ParquetWriter,
+    file: BinaryIO,
     sample: str | None,
     tokenizer: Any,  # noqa: ANN401
     tokens: list[int],
@@ -281,14 +283,28 @@ def save_neurons(  # noqa: PLR0913
         "text": [tokenizer.decode([tokens[position]]) for position in positions],
         **columns,
     }
-    return pool.submit(writer.write_table, pa.table(rows, schema=writer.schema))
+    table = pa.table(rows, schema=writer.schema)
+
+    def write() -> None:
+        writer.write_table(table)
+        sync(file=file)
+
+    return pool.submit(write)
 
 
-def save_logits(*, file: zipfile.ZipFile, logits: dict[str, np.ndarray]) -> None:
+def save_logits(*, file: zipfile.ZipFile, sink: BinaryIO, logits: dict[str, np.ndarray]) -> None:
     # The entries np.savez writes, so np.load reads the file as before.
     for name, array in logits.items():
         with file.open(f"{name}.npy", "w", force_zip64=True) as entry:
             np.lib.format.write_array(entry, array)
+    sync(file=sink)
+
+
+def sync(*, file: BinaryIO) -> None:
+    # Pushes the file's new data to the share now, in the writer thread, as the share otherwise
+    # takes all of it at once when the file is closed, which stalled for a long time.
+    file.flush()
+    os.fsync(file.fileno())
 
 
 def neuron_uid(*, layer: int, neuron: int, neurons_per_layer: int) -> int:
@@ -337,10 +353,13 @@ def replay_run(  # noqa: PLR0913
     )
     captured_tokens = 0
     # One file each for neurons and logits, since many small files are slow on the share.
+    # Opened here, so the writer thread can sync them to the share after every sample.
+    neurons_file = neurons_path.open("wb")
     writer = pq.ParquetWriter(
-        neurons_path, neurons_schema(num_layers=text_config.num_hidden_layers), compression="zstd"
+        neurons_file, neurons_schema(num_layers=text_config.num_hidden_layers), compression="zstd"
     )
-    logits_file = zipfile.ZipFile(out_dir / "logits.npz", "w")
+    logits_sink = (out_dir / "logits.npz").open("wb")
+    logits_file = zipfile.ZipFile(logits_sink, "w")
     # One thread writes both sample by sample, so the replay doesn't wait on the share.
     pool = ThreadPoolExecutor(max_workers=1)
     writes: list[Future[None]] = []
@@ -382,6 +401,7 @@ def replay_run(  # noqa: PLR0913
             write = save_neurons(
                 pool=pool,
                 writer=writer,
+                file=neurons_file,
                 sample=sample.uuid,
                 tokenizer=tokenizer,
                 tokens=tokens,
@@ -391,7 +411,9 @@ def replay_run(  # noqa: PLR0913
             writes += [
                 log_when_written(write=write, message=f"wrote the neurons of sample {progress}"),
                 log_when_written(
-                    write=pool.submit(save_logits, file=logits_file, logits=logits),
+                    write=pool.submit(
+                        save_logits, file=logits_file, sink=logits_sink, logits=logits
+                    ),
                     message=f"wrote the logits of sample {progress}",
                 ),
             ]
@@ -432,7 +454,9 @@ def replay_run(  # noqa: PLR0913
     for write in writes:
         write.result()
     writer.close()
+    neurons_file.close()
     logits_file.close()
+    logits_sink.close()
     return ReplayResult(
         neurons_path=neurons_path,
         shared_neuron_ids=shared_neuron_ids,
