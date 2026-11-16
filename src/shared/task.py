@@ -1,0 +1,161 @@
+import math
+import subprocess
+from abc import ABC, abstractmethod
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field, replace
+from typing import Any, override
+
+from inspect_ai import Task, task_with
+from inspect_ai import eval as inspect_eval
+from inspect_ai.agent import as_solver, react
+from inspect_ai.log import EvalLog
+from inspect_ai.model import (
+    ChatMessage,
+    ChatMessageUser,
+    CompactionEdit,
+    Model,
+    ModelInfo,
+    set_model_info,
+)
+from inspect_ai.solver import Generate, Solver, TaskState, solver
+from inspect_ai.tool import ToolInfo, bash, python, update_plan
+from inspect_ai.util import ComposeConfig, time_limit
+from shared.config import Config, TaskConfig
+from shared.server import BASE_URL, MODEL_NAME, serve_model
+from utils import SHUFFLE_SEED
+from utils.log import logger, report, tidy_inspect_output
+
+CLIENT_TIMEOUT = 3 * 60 * 60
+PULL_WORKERS = 4
+AGENT_TIMEOUT_FACTOR = 8
+
+class _CompactionEdit(CompactionEdit):
+    @override
+    async def compact(
+        self, model: Model, messages: list[ChatMessage], tools: list[ToolInfo]
+    ) -> tuple[list[ChatMessage], ChatMessageUser | None]:
+        compacted, summary = await super().compact(model, messages, tools)
+        if await model.count_tokens(compacted) < await model.count_tokens(messages):
+            return compacted, summary
+        return await CompactionEdit(keep_tool_inputs=False).compact(model, compacted, tools)
+
+
+@dataclass
+class Phase:
+    tasks: list[Callable[[], Task]]
+    overrides: dict[str, Any] = field(default_factory=dict)
+
+
+class TaskRunner(ABC):
+    _config: TaskConfig
+    _prepared_tasks: list[tuple[Config, list[Task]]]
+    _skipped_tasks: list[str]
+
+    @abstractmethod
+    def _tasks(self) -> list[Phase]:
+        """Return the phases, which run one after another."""
+
+    def execute(self) -> None:
+        logger.info("config: %s", self._config)
+        tidy_inspect_output()
+        self._prepare_tasks()
+        self._pull_images()
+        logs = self.run()
+        path = self._config.data / "results.json"
+        if not report(logs=logs, skipped=self._skipped_tasks, path=path):
+            raise SystemExit(1)
+
+    def _prepare_tasks(self) -> None:
+        self._prepared_tasks = []
+        self._skipped_tasks = []
+        for phase in self._tasks():
+            tasks = []
+            for build in phase.tasks:
+                logger.info(f"preparing: {build.__name__}")
+                try:
+                    tasks.append(self._limit_samples(task=build()))
+                except Exception:  # noqa: BLE001
+                    logger.exception("failed to build %s", build.__name__)
+                    self._skipped_tasks.append(build.__name__)
+            if tasks:
+                self._prepared_tasks.append((replace(self._config, **phase.overrides), tasks))
+
+    def _pull_images(self) -> None:
+        images = {
+            service.image
+            for _, tasks in self._prepared_tasks
+            for task in tasks
+            for sample in task.dataset
+            if (spec := sample.sandbox or task.sandbox)
+            and isinstance(spec.config, ComposeConfig)
+            for service in spec.config.services.values()
+            if service.image and not service.build
+        }
+        local = ["docker", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}"]
+        images -= set(subprocess.check_output(local, text=True).split())
+        logger.info(f"pulling {len(images)} images")
+        with ThreadPoolExecutor(max_workers=PULL_WORKERS) as pool:
+            pool.map(
+                lambda image: subprocess.run(["docker", "pull", "-q", image]), images
+            )  
+
+    def run(self) -> list[EvalLog]:
+        if not self._prepared_tasks:
+            raise RuntimeError("No tasks left to run; all of them failed to build")
+        model = f"vllm/{MODEL_NAME}"
+        set_model_info(model, ModelInfo(context_length=self._config.context))
+        logs = []
+        for number, (config, tasks) in enumerate(self._prepared_tasks, start=1):
+            logger.info(f"phase {number}/{len(self._prepared_tasks)}")
+            # The server restarts per phase, since its settings may change.
+            with serve_model(config=config):
+                logs += inspect_eval(
+                    tasks,
+                    model=model,
+                    model_base_url=BASE_URL,
+                    model_args={"api_key": "local", "client_timeout": CLIENT_TIMEOUT},
+                    retry_on_error=1,
+                    fail_on_error=False,
+                    score_on_error=True,
+                    max_tasks=config.parallel,
+                    max_samples=config.parallel,
+                    max_connections=config.parallel,
+                    max_sandboxes=config.parallel,
+                    log_dir=str(config.log / "inspect"),
+                    display="plain",
+                )
+        return logs
+
+    def _limit_samples(self, *, task: Task) -> Task:
+        count = _sample_count(samples=self._config.samples, total=len(task.dataset))
+        task.dataset.shuffle(seed=SHUFFLE_SEED)
+        dataset = task.dataset[:count]
+        dataset.sort(reverse=True, key=lambda sample: _agent_timeout(metadata=sample.metadata) or 0)
+        return task_with(task, dataset=dataset)
+
+    @solver
+    def _agent(self) -> Solver:
+        run_agent = as_solver(
+            react(
+                tools=[bash(timeout=300), python(timeout=300), update_plan()],
+                compaction=_CompactionEdit(threshold=0.8),
+            )
+        )
+
+        async def solve(state: TaskState, generate: Generate) -> TaskState:  
+            timeout = _agent_timeout(metadata=state.metadata)
+            with time_limit(None if timeout is None else AGENT_TIMEOUT_FACTOR * timeout):
+                return await run_agent(state, generate)
+
+        return solve
+
+
+def _sample_count(*, samples: str | int, total: int) -> int:
+    if isinstance(samples, str):
+        return math.ceil(total * float(samples.removesuffix("%")) / 100)
+    return min(samples, total)
+
+
+def _agent_timeout(*, metadata: dict[str, Any] | None) -> float | None:
+    return (metadata or {}).get("harbor_config", {}).get("agent", {}).get("timeout_sec") 
