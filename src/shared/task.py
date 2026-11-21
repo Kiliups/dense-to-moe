@@ -24,7 +24,7 @@ from inspect_ai.util import ComposeConfig, time_limit
 from shared.config import Config, TaskConfig
 from shared.server import BASE_URL, MODEL_NAME, serve_model
 from utils import SHUFFLE_SEED
-from utils.log import logger, report, tidy_inspect_output
+from utils.log import logger, print_config, report, tidy_inspect_output
 
 CLIENT_TIMEOUT = 3 * 60 * 60
 PULL_WORKERS = 4
@@ -57,7 +57,7 @@ class TaskRunner(ABC):
         """Return the phases, which run one after another."""
 
     def execute(self) -> None:
-        logger.info("config: %s", self._config)
+        print_config(config=self._config)
         tidy_inspect_output()
         self._prepare_tasks()
         self._pull_images()

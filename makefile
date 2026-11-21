@@ -1,31 +1,37 @@
-export GPU ?= $(shell nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -1 | grep -oiE 'v100|a100|h100' | tr A-Z a-z)
 -include .env
-STORAGE_DIR ?= .
-CACHE_DIR ?= ./.cache
+export GPU ?= $(shell nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -1 | grep -oiE 'v100|a100|h100' | tr A-Z a-z)
+export STORAGE_DIR := $(abspath $(or $(STORAGE_DIR),.))
+export CACHE_DIR := $(abspath $(or $(CACHE_DIR),.cache))
 export APP_UID := $(shell id -u)
 export APP_GID := $(shell id -g)
 export DOCKER_GID := $(shell stat -c %g /var/run/docker.sock 2>/dev/null)
 CMD ?= bash
 
-ifeq ($(GPU),)
-$(error No supported GPU detected; set GPU=v100, GPU=a100 or GPU=h100)
-endif
-
 LABEL := project=dense-to-moe
 SANDBOX := name=^/?inspect-
 TASK_IMAGES := hb__* inspect-* terminal-lego/* alexgshaw/* public.ecr.aws/d3j8x8q7/* jyangballin/swesmith.* ghcr.io/laude-institute/t-bench/*
 
-.PHONY: build run benchmark clean
+ifeq ($(firstword $(MAKECMDGOALS)),logs)
+# `make logs <gpu> <remote dir>`: the arguments arrive as goals, so make them no-ops.
+SERVER := $(word 2,$(MAKECMDGOALS))
+REMOTE_DIR := $(word 3,$(MAKECMDGOALS))
+$(foreach arg,$(SERVER) $(REMOTE_DIR),$(eval $(arg):;@:))
+else ifeq ($(GPU),)
+$(error No supported GPU detected; set GPU=v100, GPU=a100 or GPU=h100)
+endif
 
-build:
-	docker compose build
+.PHONY: run benchmark logs clean
 
-run: build
+run:
 	@mkdir -p $(STORAGE_DIR)/.cache/huggingface $(CACHE_DIR)/$(GPU)
-	docker compose run --rm app $(CMD)
+	docker compose run --build --rm app $(CMD)
 
-benchmark:
-	@$(MAKE) --no-print-directory run CMD="python -m benchmark.main"
+benchmark: CMD := python -m benchmark.main
+benchmark: run
+
+logs:
+	$(if $(and $(SERVER),$(filter /%,$(REMOTE_DIR)),$(REMOTE)),,$(error Usage: make logs <gpu> <absolute remote dir>, with REMOTE set in .env))
+	rsync -az --delete --info=progress2 --no-inc-recursive $(subst <gpu>,$(SERVER),$(REMOTE)):$(REMOTE_DIR)/ logs/
 
 clean:
 	docker ps -aq --filter 'label=$(LABEL)' | xargs -r docker rm -f

@@ -1,6 +1,6 @@
 services:
   app:
-    image: dense-to-moe:${GPU:?set GPU=v100, GPU=a100 or GPU=h100, or use make}
+    image: dense-to-moe:${GPU:?use make}
     build:
       context: .
       args:
@@ -12,7 +12,7 @@ services:
     environment:
       - GPU=${GPU}
       - HF_TOKEN=${HF_TOKEN:-}
-      - STORAGE_DIR=/storage
+      - STORAGE_DIR=${STORAGE_DIR:?use make}
     user: ${APP_UID:?use make}:${APP_GID:?use make}
     group_add:
       - ${DOCKER_GID:?use make}
@@ -22,8 +22,9 @@ services:
     ulimits:
       memlock: -1
     volumes:
-      - ${STORAGE_DIR:-.}:/storage
+      # Same path as on the host, so logged paths point at the real files.
+      - ${STORAGE_DIR}:${STORAGE_DIR}
       # Compile caches are per GPU. All of ~/.cache persists, e.g. Harbor's task cache too.
-      - ${CACHE_DIR:-./.cache}/${GPU}:/home/app/.cache
-      - ${STORAGE_DIR:-.}/.cache/huggingface:/home/app/.cache/huggingface
+      - ${CACHE_DIR}/${GPU}:/home/app/.cache
+      - ${STORAGE_DIR}/.cache/huggingface:/home/app/.cache/huggingface
       - /var/run/docker.sock:/var/run/docker.sock

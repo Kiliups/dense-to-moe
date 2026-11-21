@@ -1,6 +1,7 @@
 import json
 import time
 from collections.abc import Callable
+from enum import Enum
 from pathlib import Path
 from typing import Any
 
@@ -16,9 +17,17 @@ from utils.log.logger import LOG_TIME_FORMAT, logger
 def tidy_inspect_output() -> None:
     for name in ("compose_build", "compose_pull"):
         setattr(inspect_docker, name, _quiet(compose=getattr(inspect_docker, name)))
+    inspect_docker.print = lambda *_: None
     plain_display.print = lambda message: print(  
         f"{time.strftime(LOG_TIME_FORMAT)} {message}"
     )
+
+
+def print_config(*, config: object) -> None:
+    table = Table("Key", "Value", title="Config")
+    for key, value in vars(config).items():
+        table.add_row(key, str(value.value if isinstance(value, Enum) else value))
+    Console().print(table)
 
 
 def report(*, logs: list[EvalLog], skipped: list[str], path: Path) -> bool:
@@ -42,7 +51,6 @@ def report(*, logs: list[EvalLog], skipped: list[str], path: Path) -> bool:
 def _quiet(*, compose: Callable[..., Any]) -> Callable[..., Any]:
     async def run(*args: Any) -> Any:  
         name = args[-1].name.removeprefix("inspect-")  
-        logger.info("building %s", name)
         result = await compose(*args, capture_output=True)
         if isinstance(result, ExecResult) and not result.success:
             logger.error("docker compose for %s failed:\n%s", name, result.stderr)
