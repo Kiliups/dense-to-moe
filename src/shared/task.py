@@ -62,7 +62,7 @@ class TaskRunner(ABC):
         self._prepare_tasks()
         self._pull_images()
         logs = self.run()
-        path = self._config.data / "results.json"
+        path = self._config.log / "results.json"
         if not report(logs=logs, skipped=self._skipped_tasks, path=path):
             raise SystemExit(1)
 
