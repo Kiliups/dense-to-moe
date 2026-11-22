@@ -14,8 +14,8 @@ from shared import BenchmarkConfig, Phase, TaskRunner, load_config
 class Benchmark(TaskRunner):
     _config: BenchmarkConfig
 
-    def __init__(self) -> None:
-        self._config = load_config(config=BenchmarkConfig)
+    def __init__(self, *, config: BenchmarkConfig | None = None) -> None:
+        self._config = config or load_config(config=BenchmarkConfig)
 
     def _tasks(self) -> list[Phase]:
         agent_parallel = self._config.agent_parallel or self._config.parallel
