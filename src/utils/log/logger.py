@@ -21,12 +21,12 @@ class _Tee:
         self._stream = stream
         self._file = file
 
-    def write(self, text: str) -> int:  
+    def write(self, text: str) -> int:  # noqa: PLR0917
         self._file.write(text)
         self._file.flush()
         return self._stream.write(text)
 
-    def __getattr__(self, name: str) -> Any:  
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401, PLR0917
         return getattr(self._stream, name)
 
 

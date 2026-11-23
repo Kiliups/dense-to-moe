@@ -9,9 +9,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from urllib.request import urlopen
 
-from utils.log import logger
-
 from shared.config import GPU, Config
+from utils.log import logger
 
 MODEL_NAME = "qwen3.8-27b"
 PORT = 8000
@@ -75,9 +74,7 @@ def serve_model(*, config: Config) -> Iterator[None]:
         while not _is_ready():
             if process.poll() is not None:
                 tail = "\n".join(log_path.read_text().splitlines()[-20:])
-                raise RuntimeError(
-                    f"server exited with code {process.returncode}:\n{tail}"
-                )
+                raise RuntimeError(f"server exited with code {process.returncode}:\n{tail}")
             if time.monotonic() > deadline:
                 raise RuntimeError(f"server not ready after {STARTUP_SECONDS} seconds")
             time.sleep(POLL_SECONDS)
@@ -92,7 +89,7 @@ def serve_model(*, config: Config) -> Iterator[None]:
 
 
 def _is_ready() -> bool:
-    with suppress(OSError), urlopen(f"{BASE_URL}/models", timeout=POLL_SECONDS):
+    with suppress(OSError), urlopen(f"{BASE_URL}/models", timeout=POLL_SECONDS):  # noqa: S310
         return True
     return False
 

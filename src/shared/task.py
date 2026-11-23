@@ -21,6 +21,7 @@ from inspect_ai.model import (
 from inspect_ai.solver import Generate, Solver, TaskState, solver
 from inspect_ai.tool import ToolInfo, bash, python, update_plan
 from inspect_ai.util import ComposeConfig, time_limit
+
 from shared.config import Config, TaskConfig
 from shared.server import BASE_URL, MODEL_NAME, serve_model
 from utils import SHUFFLE_SEED
@@ -29,6 +30,7 @@ from utils.log import logger, print_config, report, tidy_inspect_output
 CLIENT_TIMEOUT = 3 * 60 * 60
 PULL_WORKERS = 4
 AGENT_TIMEOUT_FACTOR = 8
+
 
 class _CompactionEdit(CompactionEdit):
     @override
@@ -47,8 +49,8 @@ class Phase:
     overrides: dict[str, Any] = field(default_factory=dict)
 
 
-class TaskRunner(ABC):
-    _config: TaskConfig
+class TaskRunner[C: TaskConfig](ABC):
+    _config: C
     _prepared_tasks: list[tuple[Config, list[Task]]]
     _skipped_tasks: list[str]
 
@@ -87,8 +89,7 @@ class TaskRunner(ABC):
             for _, tasks in self._prepared_tasks
             for task in tasks
             for sample in task.dataset
-            if (spec := sample.sandbox or task.sandbox)
-            and isinstance(spec.config, ComposeConfig)
+            if (spec := sample.sandbox or task.sandbox) and isinstance(spec.config, ComposeConfig)
             for service in spec.config.services.values()
             if service.image and not service.build
         }
@@ -97,8 +98,9 @@ class TaskRunner(ABC):
         logger.info(f"pulling {len(images)} images")
         with ThreadPoolExecutor(max_workers=PULL_WORKERS) as pool:
             pool.map(
-                lambda image: subprocess.run(["docker", "pull", "-q", image]), images
-            )  
+                lambda image: subprocess.run(["docker", "pull", "-q", image], check=False),  # noqa: S607
+                images,
+            )
 
     def run(self) -> list[EvalLog]:
         if not self._prepared_tasks:
@@ -143,7 +145,7 @@ class TaskRunner(ABC):
             )
         )
 
-        async def solve(state: TaskState, generate: Generate) -> TaskState:  
+        async def solve(state: TaskState, generate: Generate) -> TaskState:  # noqa: PLR0917
             timeout = _agent_timeout(metadata=state.metadata)
             with time_limit(None if timeout is None else AGENT_TIMEOUT_FACTOR * timeout):
                 return await run_agent(state, generate)
@@ -158,4 +160,4 @@ def _sample_count(*, samples: str | int, total: int) -> int:
 
 
 def _agent_timeout(*, metadata: dict[str, Any] | None) -> float | None:
-    return (metadata or {}).get("harbor_config", {}).get("agent", {}).get("timeout_sec") 
+    return (metadata or {}).get("harbor_config", {}).get("agent", {}).get("timeout_sec")

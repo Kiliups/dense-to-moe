@@ -11,9 +11,7 @@ from inspect_harbor import (
 from shared import BenchmarkConfig, Phase, TaskRunner, load_config
 
 
-class Benchmark(TaskRunner):
-    _config: BenchmarkConfig
-
+class Benchmark(TaskRunner[BenchmarkConfig]):
     def __init__(self, *, config: BenchmarkConfig | None = None) -> None:
         self._config = config or load_config(config=BenchmarkConfig)
 
@@ -38,7 +36,7 @@ class Benchmark(TaskRunner):
 
     @solver
     def _write_agent_output(self) -> Solver:
-        async def solve(state: TaskState, generate: Generate) -> TaskState:
+        async def solve(state: TaskState, generate: Generate) -> TaskState:  # noqa: ARG001, PLR0917
             await sandbox().write_file("/logs/agent/output.txt", state.output.completion)
             return state
 

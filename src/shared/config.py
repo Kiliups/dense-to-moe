@@ -48,9 +48,7 @@ class BenchmarkConfig(TaskConfig):
 def load_config[T: Config](*, config: type[T]) -> T:
     name = config.__name__.removesuffix("Config").lower()
     values = tomllib.loads((CONFIG_DIR / f"{name}.toml").read_text())
-    shared = {
-        key: value for key, value in values.items() if key not in {g.value for g in GPU}
-    }
+    shared = {key: value for key, value in values.items() if key not in {g.value for g in GPU}}
     load_dotenv(ROOT / ".env")
     gpu = GPU(os.environ["GPU"])
     storage = ROOT / os.environ["STORAGE_DIR"]
