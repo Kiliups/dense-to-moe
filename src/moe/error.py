@@ -56,6 +56,8 @@ class _LayerError:
         self, down_proj: torch.nn.Module, inputs: tuple[torch.Tensor], output: torch.Tensor
     ) -> None:
         activations = inputs[0][0, self.start :]
+        if not len(activations):
+            return
         dense = output[0, self.start :].float()
         contributions = activations.float().abs() * self._weight_norms
         scores = contributions.new_zeros(len(contributions), len(self._usage) + 1)
