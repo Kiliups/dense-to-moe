@@ -99,7 +99,11 @@ class TaskRunner[C: TaskConfig](ABC):
         logger.info(f"pulling {len(images)} images")
         with ThreadPoolExecutor(max_workers=PULL_WORKERS) as pool:
             pool.map(
-                lambda image: subprocess.run(["docker", "pull", "-q", image], check=False),  # noqa: S607
+                lambda image: subprocess.run(
+                    ["docker", "pull", "-q", image],  # noqa: S607
+                    stdout=subprocess.DEVNULL,
+                    check=False,
+                ),
                 images,
             )
 
