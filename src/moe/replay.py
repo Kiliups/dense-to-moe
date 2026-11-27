@@ -7,7 +7,7 @@ from typing import Any, cast
 import torch
 from inspect_ai.event import ModelEvent
 from inspect_ai.log import list_eval_logs, read_eval_log_samples
-from transformers import AutoModelForCausalLM, PreTrainedModel
+from transformers import AutoModelForCausalLM, CompressedTensorsConfig, PreTrainedModel
 
 from shared import MoeConfig
 
@@ -21,7 +21,10 @@ class Graph:
 def load_model(*, config: MoeConfig) -> PreTrainedModel:
     gc.collect()  # accelerate's hooks keep a previous model alive in reference cycles
     return AutoModelForCausalLM.from_pretrained(
-        config.model, dtype=torch.float16, device_map="auto"
+        config.model,
+        dtype=torch.bfloat16,
+        device_map="auto",
+        quantization_config=CompressedTensorsConfig(dequantize=True),
     )
 
 
