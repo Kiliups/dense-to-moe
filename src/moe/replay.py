@@ -6,7 +6,7 @@ from typing import Any, cast
 import torch
 from inspect_ai.event import ModelEvent
 from inspect_ai.log import list_eval_logs, read_eval_log_samples
-from transformers import AutoModelForCausalLM, CompressedTensorsConfig
+from transformers import AutoConfig, AutoModelForCausalLM, CompressedTensorsConfig
 
 from shared import MoeConfig
 
@@ -19,8 +19,16 @@ class Graph:
 
 def replay(*, config: MoeConfig) -> list[Graph]:
     """Return per layer the shared neurons and the correlation graph of the routed ones."""
+    model_config = AutoConfig.from_pretrained(config.model)
+    # The causal LM drops the checkpoint's "language_model." prefix, so the unquantized
+    # layers in the ignore list need the same names or they get loaded as INT4.
+    quantization = model_config.quantization_config
+    quantization["ignore"] = [
+        name.replace("model.language_model.", "model.") for name in quantization["ignore"]
+    ]
     model = AutoModelForCausalLM.from_pretrained(
         config.model,
+        config=model_config,
         dtype=torch.bfloat16,
         device_map="auto",
         quantization_config=CompressedTensorsConfig(dequantize=True),
