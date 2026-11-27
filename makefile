@@ -20,7 +20,7 @@ else ifeq ($(GPU),)
 $(error No supported GPU detected; set GPU=v100, GPU=a100 or GPU=h100)
 endif
 
-.PHONY: run benchmark logs clean
+.PHONY: run benchmark moe logs clean
 
 run:
 	@mkdir -p $(STORAGE_DIR)/.cache/huggingface $(CACHE_DIR)/$(GPU)
@@ -28,6 +28,9 @@ run:
 
 benchmark: CMD := python -m benchmark.main
 benchmark: run
+
+moe: CMD := python -m moe.main
+moe: run
 
 logs:
 	$(if $(and $(SERVER),$(filter /%,$(REMOTE_DIR)),$(REMOTE)),,$(error Usage: make logs <gpu> <absolute remote dir>, with REMOTE set in .env))

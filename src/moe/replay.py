@@ -1,0 +1,84 @@
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, cast
+
+import torch
+from inspect_ai.event import ModelEvent
+from inspect_ai.log import list_eval_logs, read_eval_log_samples
+from transformers import AutoModelForCausalLM
+
+from shared import MoeConfig
+
+
+@dataclass(kw_only=True)
+class Graph:
+    shared: torch.Tensor
+    correlation: torch.Tensor
+
+
+def replay(*, config: MoeConfig) -> list[Graph]:
+    """Return per layer the shared neurons and the correlation graph of the routed ones."""
+    model = AutoModelForCausalLM.from_pretrained(
+        config.model, dtype=torch.float16, device_map="auto"
+    )
+    layers = [_Layer(down_proj=layer.mlp.down_proj) for layer in model.model.layers]
+    with torch.inference_mode():
+        for tokens, start in _model_calls(log_dir=config.log / "inspect"):
+            for layer in layers:
+                layer.start = start
+            model(input_ids=torch.tensor([tokens], device=model.device), logits_to_keep=1)
+
+    return [layer.graph(shared_count=config.shared) for layer in layers]
+
+
+class _Layer:
+    """Collects how much each MLP neuron contributes to the layer output."""
+
+    def __init__(self, *, down_proj: torch.nn.Linear) -> None:
+        neurons = down_proj.in_features
+        self._weight_norms = down_proj.weight.float().norm(dim=0)
+        self._tokens = 0
+        self._sums = torch.zeros(neurons)
+        self._products = torch.zeros(neurons, neurons)
+        self._active = torch.zeros(neurons, dtype=torch.int64)
+        self.start = 0  # tokens before it were already seen in an earlier call
+        down_proj.register_forward_pre_hook(self._collect)
+
+    def _collect(self, _: torch.nn.Module, inputs: tuple[torch.Tensor]) -> None:  # noqa: PLR0917
+        contributions = inputs[0][0, self.start :].float().abs() * self._weight_norms
+        self._tokens += len(contributions)
+        self._sums += contributions.sum(dim=0).cpu()
+        self._products += (contributions.T @ contributions).cpu()
+        self._active += (contributions > contributions.mean(dim=1, keepdim=True)).sum(dim=0).cpu()
+
+    def graph(self, *, shared_count: int) -> Graph:
+        by_activity = self._active.argsort(descending=True)
+        shared = by_activity[:shared_count].sort().values
+        routed = by_activity[shared_count:].sort().values
+        mean = self._sums[routed].double() / self._tokens
+        products = self._products[routed[:, None], routed].double()
+        covariance = products / self._tokens - mean.outer(mean)
+        std = covariance.diagonal().sqrt()
+        correlation = (covariance / std.outer(std)).nan_to_num().clamp(min=0).float()
+        return Graph(shared=shared, correlation=correlation)
+
+
+def _model_calls(*, log_dir: Path) -> Iterator[tuple[list[int], int]]:
+    """Yield the tokens of every model call and where its new tokens start."""
+    for log in list_eval_logs(str(log_dir)):
+        for sample in read_eval_log_samples(log, all_samples_required=False):
+            previous: list[int] = []
+            for event in sample.events:
+                if isinstance(event, ModelEvent) and event.call and not event.error:
+                    response = cast("dict[str, Any]", event.call.response)
+                    tokens = response["prompt_token_ids"] + response["choices"][0]["token_ids"]
+                    yield tokens, _shared_prefix(first=previous, second=tokens)
+                    previous = tokens
+
+
+def _shared_prefix(*, first: list[int], second: list[int]) -> int:
+    length = 0
+    while length < min(len(first), len(second)) and first[length] == second[length]:
+        length += 1
+    return length

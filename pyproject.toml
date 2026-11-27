@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Pipeline for converting dense LLMs to MOEs"
 requires-python = "==3.12.*"
 dependencies = [
+    "accelerate>=1.16.0",
     "huggingface-hub>=1.0.0",
     "inspect-ai>=0.3.287",
     "inspect-evals>=0.27.0",
@@ -27,6 +28,8 @@ sm80 = [
 [dependency-groups]
 dev = [
     "ruff>=0.17.3",
+    "torch",
+    "transformers",
 ]
 
 [tool.uv]
@@ -60,7 +63,7 @@ ignore = [
 ]
 
 [tool.ruff.lint.isort]
-known-first-party = ["benchmark", "shared", "utils"]
+known-first-party = ["benchmark", "moe", "shared", "utils"]
 
 [tool.ruff.lint.pylint]
 max-positional-args = 0

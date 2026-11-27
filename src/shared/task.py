@@ -4,7 +4,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
-from typing import Any, override
+from typing import Any, ClassVar, override
 
 from inspect_ai import Task, task_with
 from inspect_ai import eval as inspect_eval
@@ -53,6 +53,7 @@ class TaskRunner[C: TaskConfig](ABC):
     _config: C
     _prepared_tasks: list[tuple[Config, list[Task]]]
     _skipped_tasks: list[str]
+    _eval_args: ClassVar[dict[str, Any]] = {}
 
     @abstractmethod
     def _tasks(self) -> list[Phase]:
@@ -76,7 +77,7 @@ class TaskRunner[C: TaskConfig](ABC):
             for build in phase.tasks:
                 logger.info(f"preparing: {build.__name__}")
                 try:
-                    tasks.append(self._limit_samples(task=build()))
+                    tasks.append(self._limit_samples(task=build(), name=build.__name__))
                 except Exception:  # noqa: BLE001
                     logger.exception("failed to build %s", build.__name__)
                     self._skipped_tasks.append(build.__name__)
@@ -126,11 +127,15 @@ class TaskRunner[C: TaskConfig](ABC):
                     max_sandboxes=config.parallel,
                     log_dir=str(config.log / "inspect"),
                     display="plain",
+                    **self._eval_args,
                 )
         return logs
 
-    def _limit_samples(self, *, task: Task) -> Task:
-        count = _sample_count(samples=self._config.samples, total=len(task.dataset))
+    def _limit_samples(self, *, task: Task, name: str) -> Task:
+        samples = self._config.samples
+        if isinstance(samples, dict):
+            samples = samples[name.removeprefix("_")]
+        count = _sample_count(samples=samples, total=len(task.dataset))
         task.dataset.shuffle(seed=SHUFFLE_SEED)
         dataset = task.dataset[:count]
         dataset.sort(reverse=True, key=lambda sample: _agent_timeout(metadata=sample.metadata) or 0)

@@ -1,0 +1,50 @@
+import zipfile
+from pathlib import Path
+from typing import Any, ClassVar
+
+from huggingface_hub import hf_hub_download
+from inspect_ai import Task, task_with
+from inspect_ai.dataset import FieldSpec, hf_dataset
+from inspect_harbor._harbor.task import harbor
+
+from shared import MoeConfig, Phase, TaskRunner
+
+FACET_DIR = Path.home() / ".cache" / "facet"
+
+
+class Calibration(TaskRunner[MoeConfig]):
+    # The replay needs the exact token ids of every model call.
+    _eval_args: ClassVar[dict[str, Any]] = {
+        "log_model_api": True,
+        "extra_body": {"return_token_ids": True},
+    }
+
+    def __init__(self, *, config: MoeConfig) -> None:
+        self._config = config
+
+    def _tasks(self) -> list[Phase]:
+        return [Phase(tasks=[self._swe_rebench_v2, self._facet_terminal, self._open_science])]
+
+    def _swe_rebench_v2(self) -> Task:
+        return task_with(
+            harbor(package_name="ibragim-badertdinov/swe-rebench-v2.1-rl"), solver=self._agent()
+        )
+
+    def _facet_terminal(self) -> Task:
+        if not FACET_DIR.is_dir():
+            archive = hf_hub_download(
+                "FACET-Terminal/FACET-Terminal-Tasks-6k",
+                "FACET-Terminal-Tasks.zip",
+                repo_type="dataset",
+            )
+            zipfile.ZipFile(archive).extractall(FACET_DIR)
+        return task_with(harbor(path=FACET_DIR / "FACET-Terminal-Tasks"), solver=self._agent())
+
+    def _open_science(self) -> Task:
+        return Task(
+            dataset=hf_dataset(
+                "nvidia/OpenScience",
+                split="train",
+                sample_fields=FieldSpec(input="input"),
+            )
+        )

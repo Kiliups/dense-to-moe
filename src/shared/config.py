@@ -37,12 +37,18 @@ class Config:
 
 @dataclass(kw_only=True)
 class TaskConfig(Config):
-    samples: str | int
+    # One limit for every task, or one per task keyed by its builder's name.
+    samples: str | int | dict[str, str | int]
 
 
 @dataclass(kw_only=True)
 class BenchmarkConfig(TaskConfig):
     agent_parallel: int | None = None
+
+
+@dataclass(kw_only=True)
+class MoeConfig(TaskConfig):
+    shared: int
 
 
 def load_config[T: Config](*, config: type[T]) -> T:
