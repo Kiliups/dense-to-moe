@@ -5,6 +5,7 @@ export CACHE_DIR := $(abspath $(or $(CACHE_DIR),.cache))
 export APP_UID := $(shell id -u)
 export APP_GID := $(shell id -g)
 export DOCKER_GID := $(shell stat -c %g /var/run/docker.sock 2>/dev/null)
+export COMMIT := $(shell git rev-parse --short HEAD)
 CMD ?= bash
 
 LABEL := project=dense-to-moe

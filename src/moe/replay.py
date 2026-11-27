@@ -1,3 +1,4 @@
+import gc
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -6,7 +7,7 @@ from typing import Any, cast
 import torch
 from inspect_ai.event import ModelEvent
 from inspect_ai.log import list_eval_logs, read_eval_log_samples
-from transformers import AutoModelForCausalLM
+from transformers import AutoModelForCausalLM, PreTrainedModel
 
 from shared import MoeConfig
 
@@ -17,19 +18,31 @@ class Graph:
     correlation: torch.Tensor
 
 
-def replay(*, config: MoeConfig) -> list[Graph]:
-    """Return per layer the shared neurons and the correlation graph of the routed ones."""
-    model = AutoModelForCausalLM.from_pretrained(
+def load_model(*, config: MoeConfig) -> PreTrainedModel:
+    gc.collect()  # accelerate's hooks keep a previous model alive in reference cycles
+    return AutoModelForCausalLM.from_pretrained(
         config.model, dtype=torch.float16, device_map="auto"
     )
-    layers = [_Layer(down_proj=layer.mlp.down_proj) for layer in model.model.layers]
-    with torch.inference_mode():
-        for tokens, start in _model_calls(log_dir=config.log / "inspect"):
-            for layer in layers:
-                layer.start = start
-            model(input_ids=torch.tensor([tokens], device=model.device), logits_to_keep=1)
 
-    return [layer.graph(shared_count=config.shared) for layer in layers]
+
+def replay(*, config: MoeConfig) -> list[Graph]:
+    """Return per layer the shared neurons and the correlation graph of the routed ones."""
+    model = load_model(config=config)
+    layers = [_Layer(down_proj=layer.mlp.down_proj) for layer in model.model.layers]
+    feed(model=model, config=config, layers=layers)
+    return [layer.graph(routed_count=config.experts * config.expert_width) for layer in layers]
+
+
+def feed(*, model: PreTrainedModel, config: MoeConfig, layers: list[Any]) -> dict[str, int]:
+    """Run every calibration model call through the model and return the new tokens per task."""
+    tokens_per_task: dict[str, int] = {}
+    with torch.inference_mode():
+        for task, tokens, start in _model_calls(log_dir=config.log / "inspect"):
+            for layer in layers:
+                layer.task, layer.start = task, start
+            tokens_per_task[task] = tokens_per_task.get(task, 0) + len(tokens) - start
+            model(input_ids=torch.tensor([tokens], device=model.device), logits_to_keep=1)
+    return tokens_per_task
 
 
 class _Layer:
@@ -42,6 +55,7 @@ class _Layer:
         self._sums = torch.zeros(neurons)
         self._products = torch.zeros(neurons, neurons)
         self._active = torch.zeros(neurons, dtype=torch.int64)
+        self.task = ""
         self.start = 0  # tokens before it were already seen in an earlier call
         down_proj.register_forward_pre_hook(self._collect)
 
@@ -52,7 +66,8 @@ class _Layer:
         self._products += (contributions.T @ contributions).cpu()
         self._active += (contributions > contributions.mean(dim=1, keepdim=True)).sum(dim=0).cpu()
 
-    def graph(self, *, shared_count: int) -> Graph:
+    def graph(self, *, routed_count: int) -> Graph:
+        shared_count = len(self._active) - routed_count
         by_activity = self._active.argsort(descending=True)
         shared = by_activity[:shared_count].sort().values
         routed = by_activity[shared_count:].sort().values
@@ -64,7 +79,7 @@ class _Layer:
         return Graph(shared=shared, correlation=correlation)
 
 
-def _model_calls(*, log_dir: Path) -> Iterator[tuple[list[int], int]]:
+def _model_calls(*, log_dir: Path) -> Iterator[tuple[str, list[int], int]]:
     """Yield the tokens of every model call and where its new tokens start."""
     for log in list_eval_logs(str(log_dir)):
         for sample in read_eval_log_samples(log, all_samples_required=False):
@@ -73,7 +88,7 @@ def _model_calls(*, log_dir: Path) -> Iterator[tuple[list[int], int]]:
                 if isinstance(event, ModelEvent) and event.call and not event.error:
                     response = cast("dict[str, Any]", event.call.response)
                     tokens = response["prompt_token_ids"] + response["choices"][0]["token_ids"]
-                    yield tokens, _shared_prefix(first=previous, second=tokens)
+                    yield log.task, tokens, _shared_prefix(first=previous, second=tokens)
                     previous = tokens
 
 

@@ -8,7 +8,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from huggingface_hub import snapshot_download
 
-from utils.log import log_to
+from utils.log import log_to, logger
 
 ROOT = Path(__file__).parents[2]
 CONFIG_DIR = ROOT / "config"
@@ -48,7 +48,13 @@ class BenchmarkConfig(TaskConfig):
 
 @dataclass(kw_only=True)
 class MoeConfig(TaskConfig):
-    shared: int
+    experts: int
+    expert_width: int
+    active_experts: int
+
+    def __post_init__(self) -> None:
+        if self.experts.bit_count() != 1 or self.expert_width.bit_count() != 1:
+            raise ValueError("experts and expert_width must be powers of two")
 
 
 def load_config[T: Config](*, config: type[T]) -> T:
@@ -63,6 +69,7 @@ def load_config[T: Config](*, config: type[T]) -> T:
     log.mkdir(parents=True, exist_ok=True)
     data.mkdir(parents=True, exist_ok=True)
     log_to(path=log / "console.log")
+    logger.info("commit: %s", os.environ["COMMIT"])
     values = {**shared, **values.get(gpu.value, {})}
     values["model"] = _resolve_model(model=values["model"], storage=storage)
     return config(**values, gpu=gpu, log=log, data=data)
