@@ -1,5 +1,6 @@
 import math
 import subprocess
+import sys
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -21,6 +22,8 @@ from inspect_ai.model import (
 from inspect_ai.solver import Generate, Solver, TaskState, solver
 from inspect_ai.tool import ToolInfo, bash, python, update_plan
 from inspect_ai.util import ComposeConfig, time_limit
+from rich.console import Console
+from rich.progress import track
 
 from shared.config import Config, TaskConfig
 from shared.server import BASE_URL, MODEL_NAME, serve_model
@@ -28,7 +31,7 @@ from utils import SHUFFLE_SEED
 from utils.log import logger, print_config, report, tidy_inspect_output
 
 CLIENT_TIMEOUT = 3 * 60 * 60
-PULL_WORKERS = 4
+PULL_WORKERS = 12
 AGENT_TIMEOUT_FACTOR = 8
 
 
@@ -86,26 +89,38 @@ class TaskRunner[C: TaskConfig](ABC):
 
     def _pull_images(self) -> None:
         images = {
-            service.image
+            service.image: service.build
             for _, tasks in self._prepared_tasks
             for task in tasks
             for sample in task.dataset
             if (spec := sample.sandbox or task.sandbox) and isinstance(spec.config, ComposeConfig)
             for service in spec.config.services.values()
-            if service.image and not service.build
+            if service.image
         }
         local = ["docker", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}"]
-        images -= set(subprocess.check_output(local, text=True).split())
-        logger.info(f"pulling {len(images)} images")
+        for image in subprocess.check_output(local, text=True).split():
+            images.pop(image.removesuffix(":latest"), None)
         with ThreadPoolExecutor(max_workers=PULL_WORKERS) as pool:
-            pool.map(
-                lambda image: subprocess.run(
-                    ["docker", "pull", "-q", image],  # noqa: S607
+            done = pool.map(
+                lambda image, build: subprocess.run(
+                    ["docker", "build", "-q", "-t", image, getattr(build, "context", build)]
+                    if build
+                    else ["docker", "pull", "-q", image],
                     stdout=subprocess.DEVNULL,
                     check=False,
                 ),
-                images,
+                images.keys(),
+                images.values(),
             )
+            # The progress bar goes to the terminal only, not into console.log.
+            for _ in track(
+                done,
+                description="pulling and building images",
+                total=len(images),
+                console=Console(file=sys.__stderr__),
+                transient=True,
+            ):
+                pass
 
     def run(self) -> list[EvalLog]:
         if not self._prepared_tasks:
