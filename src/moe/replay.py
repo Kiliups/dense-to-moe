@@ -7,7 +7,12 @@ from typing import Any, cast
 import torch
 from inspect_ai.event import ModelEvent
 from inspect_ai.log import list_eval_logs, read_eval_log_samples
-from transformers import AutoModelForCausalLM, CompressedTensorsConfig, PreTrainedModel
+from transformers import (
+    AutoConfig,
+    AutoModelForCausalLM,
+    CompressedTensorsConfig,
+    PreTrainedModel,
+)
 
 from shared import MoeConfig
 
@@ -20,8 +25,14 @@ class Graph:
 
 def load_model(*, config: MoeConfig) -> PreTrainedModel:
     gc.collect()  # accelerate's hooks keep a previous model alive in reference cycles
+    model_config = AutoConfig.from_pretrained(config.model)
+    quantization = model_config.quantization_config
+    quantization["ignore"] = [
+        name.replace("model.language_model.", "model.") for name in quantization["ignore"]
+    ]
     return AutoModelForCausalLM.from_pretrained(
         config.model,
+        config=model_config,
         dtype=torch.bfloat16,
         device_map="auto",
         quantization_config=CompressedTensorsConfig(dequantize=True),
