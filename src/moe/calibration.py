@@ -1,3 +1,4 @@
+import re
 import zipfile
 from pathlib import Path
 from typing import Any, ClassVar
@@ -27,7 +28,9 @@ class Calibration(TaskRunner[MoeConfig]):
 
     def _swe_rebench_v2(self) -> Task:
         return task_with(
-            harbor(package_name="ibragim-badertdinov/swe-rebench-v2.1-rl"), solver=self._agent()
+            harbor(package_name="ibragim-badertdinov/swe-rebench-v2.1-rl"),
+            name="swe_rebench_v2",
+            solver=self._agent(),
         )
 
     def _facet_terminal(self) -> Task:
@@ -38,13 +41,21 @@ class Calibration(TaskRunner[MoeConfig]):
                 repo_type="dataset",
             )
             zipfile.ZipFile(archive).extractall(FACET_DIR)
-        return task_with(harbor(path=FACET_DIR / "FACET-Terminal-Tasks"), solver=self._agent())
+        tasks = FACET_DIR / "FACET-Terminal-Tasks"
+        for config in tasks.glob("*/task.toml"):
+            name = f'name = "facet-terminal/{config.parent.name}"'
+            config.write_text(
+                re.sub(r'^name = "FACET-Terminal"$', name, config.read_text(), flags=re.MULTILINE)
+            )
+        return task_with(harbor(path=tasks), name="facet_terminal", solver=self._agent())
 
     def _open_science(self) -> Task:
         return Task(
+            name="open_science",
             dataset=hf_dataset(
                 "nvidia/OpenScience",
+                name="OS-Q3-235B-4",
                 split="train",
                 sample_fields=FieldSpec(input="input"),
-            )
+            ),
         )

@@ -6,7 +6,7 @@ from typing import Any, cast
 import torch
 from inspect_ai.event import ModelEvent
 from inspect_ai.log import list_eval_logs, read_eval_log_samples
-from transformers import AutoModelForCausalLM
+from transformers import AutoModelForCausalLM, CompressedTensorsConfig
 
 from shared import MoeConfig
 
@@ -20,7 +20,10 @@ class Graph:
 def replay(*, config: MoeConfig) -> list[Graph]:
     """Return per layer the shared neurons and the correlation graph of the routed ones."""
     model = AutoModelForCausalLM.from_pretrained(
-        config.model, dtype=torch.float16, device_map="auto"
+        config.model,
+        dtype=torch.bfloat16,
+        device_map="auto",
+        quantization_config=CompressedTensorsConfig(dequantize=True),
     )
     layers = [_Layer(down_proj=layer.mlp.down_proj) for layer in model.model.layers]
     with torch.inference_mode():
