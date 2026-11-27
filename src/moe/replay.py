@@ -1,3 +1,4 @@
+import sys
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -6,9 +7,14 @@ from typing import Any, cast
 import torch
 from inspect_ai.event import ModelEvent
 from inspect_ai.log import list_eval_logs, read_eval_log_samples
-from transformers import AutoConfig, AutoModelForCausalLM, CompressedTensorsConfig
+from rich.console import Console
+from rich.progress import Progress
+from transformers import AutoConfig, AutoModelForCausalLM, CompressedTensorsConfig, DynamicCache
 
 from shared import MoeConfig
+
+# Tokens per forward pass through the cache, so a long call's activations fit in memory.
+FORWARD_TOKENS = 4096
 
 
 @dataclass(kw_only=True)
@@ -34,11 +40,25 @@ def replay(*, config: MoeConfig) -> list[Graph]:
         quantization_config=CompressedTensorsConfig(dequantize=True),
     )
     layers = [_Layer(down_proj=layer.mlp.down_proj) for layer in model.model.layers]
-    with torch.inference_mode():
+    # The progress bar goes to the terminal only, not into console.log.
+    progress = Progress(console=Console(file=sys.__stderr__), transient=True)
+    bar = progress.add_task("replaying", total=None)
+    replayed = 0
+    with torch.inference_mode(), progress:
         for tokens, start in _model_calls(log_dir=config.log / "inspect"):
-            for layer in layers:
-                layer.start = start
-            model(input_ids=torch.tensor([tokens], device=model.device), logits_to_keep=1)
+            cache = DynamicCache(config=model.config)
+            for offset in range(0, len(tokens), FORWARD_TOKENS):
+                for layer in layers:
+                    layer.start = max(start - offset, 0)
+                model(
+                    input_ids=torch.tensor(
+                        [tokens[offset : offset + FORWARD_TOKENS]], device=model.device
+                    ),
+                    past_key_values=cache,
+                    logits_to_keep=1,
+                )
+            replayed += len(tokens) - start
+            progress.update(bar, description=f"replaying: {replayed:,} tokens")
 
     return [layer.graph(shared_count=config.shared) for layer in layers]
 
@@ -58,6 +78,8 @@ class _Layer:
 
     def _collect(self, _: torch.nn.Module, inputs: tuple[torch.Tensor]) -> None:  # noqa: PLR0917
         contributions = inputs[0][0, self.start :].float().abs() * self._weight_norms
+        if not len(contributions):  # a chunk of tokens an earlier call already collected
+            return
         self._tokens += len(contributions)
         self._sums += contributions.sum(dim=0).cpu()
         self._products += (contributions.T @ contributions).cpu()
