@@ -21,11 +21,9 @@ from shared import MoeConfig
 
 # Tokens per forward pass through the cache, so a long call's activations fit in memory.
 FORWARD_TOKENS = 4096
-# Tokens run through the model at most, split equally over the tasks.
-REPLAY_TOKENS = 1_000_000
 # Tokens per activation profile, short like ExpertWeaver's samples. Each forward pass is split
 # into them, so no profile spans two samples.
-PROFILE_TOKENS = 512
+PROFILE_TOKENS = 256
 
 
 def load_model(*, config: MoeConfig) -> PreTrainedModel:
@@ -59,9 +57,10 @@ def feed(*, model: PreTrainedModel, config: MoeConfig, layers: list[Any]) -> dic
     tokens_per_task: dict[str, int] = {}
     # The progress bar goes to the terminal only, not into console.log.
     progress = Progress(console=Console(file=sys.__stderr__), transient=True)
-    bar = progress.add_task("replaying", total=REPLAY_TOKENS)
+    samples = list(_samples(log_dir=max(config.log.parent.glob("*/inspect"))))
+    bar = progress.add_task("replaying", total=sum(len(tokens) for _, tokens in samples))
     with torch.inference_mode(), progress:
-        for task, tokens in _samples(log_dir=max(config.log.parent.glob("*/inspect"))):
+        for task, tokens in samples:
             for layer in layers:
                 layer.task = task
             cache = DynamicCache(config=model.config)
@@ -98,9 +97,7 @@ class _Layer:
 
 def _samples(*, log_dir: Path) -> Iterator[tuple[str, list[int]]]:
     """Yield the tokens of every sample's last model call, which holds the whole conversation."""
-    logs = list_eval_logs(str(log_dir))
-    for log in logs:
-        share = REPLAY_TOKENS // len(logs)
+    for log in list_eval_logs(str(log_dir)):
         for sample in read_eval_log_samples(log, all_samples_required=False):
             calls = [
                 event.call
@@ -109,9 +106,4 @@ def _samples(*, log_dir: Path) -> Iterator[tuple[str, list[int]]]:
             ]
             if calls:
                 response = cast("dict[str, Any]", calls[-1].response)
-                tokens = response["prompt_token_ids"] + response["choices"][0]["token_ids"]
-                tokens = tokens[:share]
-                share -= len(tokens)
-                yield log.task, tokens
-            if not share:
-                break
+                yield log.task, response["prompt_token_ids"] + response["choices"][0]["token_ids"]
