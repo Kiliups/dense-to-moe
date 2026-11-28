@@ -1,53 +1,54 @@
-import pymetis
 import torch
 
-from moe.replay import Graph
 from shared import MoeConfig
 
-NEIGHBORS = 64  # strongest correlations kept per neuron to keep the METIS graph sparse
-WEIGHT_SCALE = 1000  # METIS only takes integer edge weights
+ITERATIONS = 100  # k-means steps at most, it stops earlier once no neuron changes its expert
 
 
-def cluster(*, graph: Graph, config: MoeConfig) -> torch.Tensor:
-    """Return the expert of every neuron, -1 for shared."""
-    parts = _metis(correlation=graph.correlation, experts=config.experts)
-    parts = _balance(correlation=graph.correlation, parts=parts, width=config.expert_width)
-    assignment = torch.full((len(graph.shared) + len(parts),), -1)
-    assignment[~torch.isin(torch.arange(len(assignment)), graph.shared)] = parts
+def cluster(*, profiles: torch.Tensor, config: MoeConfig) -> torch.Tensor:
+    """Return the expert of every neuron, -1 for shared, as ExpertWeaver with fixed sizes."""
+    # The neurons with the highest absolute average activation are shared, the rest are routed.
+    routed = profiles.mean(dim=0).abs().argsort()[: config.experts * config.expert_width]
+    assignment = torch.full((profiles.shape[1],), -1)
+    assignment[routed] = _kmeans(
+        features=profiles[:, routed].T, experts=config.experts, width=config.expert_width
+    )
     return assignment
 
 
-def _metis(*, correlation: torch.Tensor, experts: int) -> torch.Tensor:
-    weights = correlation.clone().fill_diagonal_(0)
-    edges = torch.zeros_like(weights, dtype=torch.bool)
-    edges.scatter_(1, weights.topk(NEIGHBORS, dim=1).indices, value=True)
-    edges |= edges.T.clone()
-    rows, cols = edges.nonzero(as_tuple=True)
-    xadj = torch.cat([torch.zeros(1, dtype=torch.int64), edges.sum(dim=1).cumsum(dim=0)])
-    eweights = (weights[rows, cols] * WEIGHT_SCALE).round().clamp(min=1).int()
-    _, parts = pymetis.part_graph(
-        experts,
-        xadj=xadj.numpy(),
-        adjncy=cols.numpy(),
-        eweights=eweights.numpy(),
-        options=pymetis.Options(ufactor=1),
-    )
-    return torch.tensor(parts)
+def _kmeans(*, features: torch.Tensor, experts: int, width: int) -> torch.Tensor:
+    """Balanced k-means of the neurons' activation profiles into experts of equal width."""
+    generator = torch.Generator().manual_seed(0)
+    centroids = features[torch.randperm(len(features), generator=generator)[:experts]]
+    parts = torch.full((len(features),), -1)
+    for _ in range(ITERATIONS):
+        new = _assign(distance=torch.cdist(features, centroids), width=width)
+        if torch.equal(new, parts):
+            break
+        parts = new
+        centroids = features.new_zeros(experts, features.shape[1]).index_add_(0, parts, features)
+        centroids /= width
+    return parts
 
 
-def _balance(*, correlation: torch.Tensor, parts: torch.Tensor, width: int) -> torch.Tensor:
-    """Move neurons out of too large experts into the too small one they correlate with most."""
-    experts = len(correlation) // width
-    affinity = correlation @ torch.nn.functional.one_hot(parts, experts).float()
-    sizes = parts.bincount(minlength=experts)
-    while (sizes > width).any():
-        gain = affinity - affinity.gather(1, parts[:, None])
-        gain[sizes[parts] <= width] = -torch.inf
-        gain[:, sizes >= width] = -torch.inf
-        neuron, expert = divmod(int(gain.argmax()), experts)
-        affinity[:, parts[neuron]] -= correlation[:, neuron]
-        affinity[:, expert] += correlation[:, neuron]
-        sizes[parts[neuron]] -= 1
-        sizes[expert] += 1
-        parts[neuron] = expert
+def _assign(*, distance: torch.Tensor, width: int) -> torch.Tensor:
+    """Assign the (neuron, expert) pairs nearest first while the expert has room."""
+    parts = torch.full((len(distance),), -1)
+    room = torch.full((distance.shape[1],), width)
+    while (free := (parts < 0).nonzero()[:, 0]).numel():
+        cost, expert = distance[free].masked_fill(room == 0, torch.inf).min(dim=1)
+        by_cost = cost.argsort()
+        free, expert, cost = free[by_cost], expert[by_cost], cost[by_cost]
+        # Each expert accepts the nearest neurons that want it, as many as it has room for.
+        by_expert = expert.argsort(stable=True)
+        counts = expert.bincount(minlength=len(room))
+        rank = torch.empty_like(by_expert)
+        rank[by_expert] = torch.arange(len(expert)) - (counts.cumsum(0) - counts)[expert[by_expert]]
+        accepted = rank < room[expert]
+        # Once an expert fills, the farther neurons may want another one, so they wait a round.
+        fills = accepted & (rank == room[expert] - 1)
+        if fills.any():
+            accepted &= cost <= cost[fills].min()
+        parts[free[accepted]] = expert[accepted]
+        room -= expert[accepted].bincount(minlength=len(room))
     return parts

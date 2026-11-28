@@ -1,7 +1,6 @@
 import gc
 import sys
 from collections.abc import Iterator
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
@@ -26,12 +25,6 @@ FORWARD_TOKENS = 4096
 REPLAY_TOKENS = 1_000_000
 
 
-@dataclass(kw_only=True)
-class Graph:
-    shared: torch.Tensor
-    correlation: torch.Tensor
-
-
 def load_model(*, config: MoeConfig) -> PreTrainedModel:
     gc.collect()  # accelerate's hooks keep a previous model alive in reference cycles
     # The KV cache grows with every call, which fragments the default allocator into OOMs.
@@ -50,20 +43,12 @@ def load_model(*, config: MoeConfig) -> PreTrainedModel:
     )
 
 
-def replay(*, config: MoeConfig) -> list[Graph]:
-    """Return per layer the shared neurons and the correlation graph of the routed ones."""
+def replay(*, config: MoeConfig) -> list[torch.Tensor]:
+    """Return per layer the samples x neurons matrix of mean gate activations."""
     model = load_model(config=config)
-    neurons = model.model.layers[0].mlp.down_proj.in_features
-    # Pinned memory lets the GPU copy the products by DMA instead of a single core memcpy.
-    staging = torch.empty(neurons, neurons, pin_memory=True)
-    routed_count = config.experts * config.expert_width
-    kept = neurons - routed_count + config.active_experts * config.expert_width
-    layers = [
-        _Layer(down_proj=layer.mlp.down_proj, staging=staging, kept=kept)
-        for layer in model.model.layers
-    ]
+    layers = [_Layer(mlp=layer.mlp) for layer in model.model.layers]
     feed(model=model, config=config, layers=layers)
-    return [layer.graph(routed_count=routed_count) for layer in layers]
+    return [layer.profiles() for layer in layers]
 
 
 def feed(*, model: PreTrainedModel, config: MoeConfig, layers: list[Any]) -> dict[str, int]:
@@ -91,47 +76,27 @@ def feed(*, model: PreTrainedModel, config: MoeConfig, layers: list[Any]) -> dic
 
 
 class _Layer:
-    """Collects each MLP neuron's output energy and which neurons are kept for the same tokens."""
+    """Collects each neuron's mean gate activation Swish(x W_gate) per sample, as ExpertWeaver."""
 
-    def __init__(self, *, down_proj: torch.nn.Linear, staging: torch.Tensor, kept: int) -> None:
-        neurons = down_proj.in_features
-        self._staging = staging  # shared by all layers, they run one after another
-        self._weight_norms = down_proj.weight.float().norm(dim=0)
-        self._kept = kept
-        self._tokens = 0
-        self._energy = torch.zeros(neurons)
-        self._sums = torch.zeros(neurons)
-        self._products = torch.zeros(neurons, neurons)
-        self.task = ""
-        down_proj.register_forward_pre_hook(self._collect)
+    def __init__(self, *, mlp: torch.nn.Module) -> None:
+        self._neurons = mlp.down_proj.in_features
+        self._sums: list[torch.Tensor] = []
+        self._tokens: list[int] = []
+        mlp.act_fn.register_forward_hook(self._collect)
 
-    def _collect(self, _: torch.nn.Module, inputs: tuple[torch.Tensor]) -> None:  # noqa: PLR0917
-        activations = inputs[0][0]
-        self._tokens += len(activations)
-        contributions = activations.abs() * self._weight_norms
-        self._energy += contributions.square().sum(dim=0).cpu()
-        # A token keeps the neurons that contribute the most, as many as its MoE keeps, so the
-        # correlation of these 0/1 masks groups neurons that are kept for the same tokens.
-        top = contributions.topk(self._kept, dim=1).indices
-        kept = torch.zeros_like(activations).scatter_(1, top, value=1)
-        self._sums += kept.sum(dim=0, dtype=torch.float32).cpu()
-        products = torch.mm(kept.T, kept, out_dtype=torch.float32)
-        self._products += self._staging.copy_(products)
+    def _start(self, _: str) -> None:
+        """Feed sets the task before every sample, which starts the sample's profile."""
+        self._sums.append(torch.zeros(self._neurons))
+        self._tokens.append(0)
 
-    def graph(self, *, routed_count: int) -> Graph:
-        # The neurons with the most output energy are shared, so every token keeps them.
-        shared_count = len(self._energy) - routed_count
-        by_energy = self._energy.argsort(descending=True)
-        shared = by_energy[:shared_count].sort().values
-        routed = by_energy[shared_count:].sort().values
-        mean = self._sums[routed].double() / self._tokens
-        covariance = self._products[routed[:, None], routed].double().div_(self._tokens)
-        del self._products  # the graphs of all layers pile up, so free the products early
-        # In place, since every 16384 x 16384 double temporary takes 2 GB.
-        covariance.addr_(mean, mean, alpha=-1)
-        std = covariance.diagonal().sqrt()
-        correlation = covariance.div_(std).div_(std[:, None]).nan_to_num_().clamp_(min=0).float()
-        return Graph(shared=shared, correlation=correlation)
+    task = property(fset=_start)
+
+    def _collect(self, _: torch.nn.Module, __: tuple[torch.Tensor], gates: torch.Tensor) -> None:  # noqa: PLR0917
+        self._sums[-1] += gates[0].sum(dim=0, dtype=torch.float32).cpu()
+        self._tokens[-1] += gates.shape[1]
+
+    def profiles(self) -> torch.Tensor:
+        return torch.stack(self._sums) / torch.tensor(self._tokens)[:, None]
 
 
 def _samples(*, log_dir: Path) -> Iterator[tuple[str, list[int]]]:

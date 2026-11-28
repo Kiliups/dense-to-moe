@@ -14,11 +14,11 @@ def main() -> None:
     config = load_config(config=MoeConfig)
     _log_active_parameters(config=config)
     Calibration(config=config).execute()
-    graphs = replay(config=config)
-    assignments = [cluster(graph=graph, config=config) for graph in graphs]
+    profiles = replay(config=config)
+    assignments = [cluster(profiles=layer, config=config) for layer in profiles]
     save_experts(assignments=assignments, config=config)
     router_error = log_router_error(assignments=assignments, config=config)
-    save_metrics(graphs=graphs, assignments=assignments, router_error=router_error, config=config)
+    save_metrics(router_error=router_error, config=config)
 
 
 def _log_active_parameters(*, config: MoeConfig) -> None:
