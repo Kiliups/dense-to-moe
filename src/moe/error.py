@@ -49,16 +49,13 @@ class _LayerError:
         self._contribution = 0.0
         self._usage = torch.zeros(config.experts, dtype=torch.int64)
         self.task = ""
-        self.start = 0
         down_proj.register_forward_hook(self._measure)
 
     def _measure(  # noqa: PLR0917
         self, down_proj: torch.nn.Module, inputs: tuple[torch.Tensor], output: torch.Tensor
     ) -> None:
-        activations = inputs[0][0, self.start :]
-        if not len(activations):
-            return
-        dense = output[0, self.start :].float()
+        activations = inputs[0][0]
+        dense = output[0].float()
         contributions = activations.float().abs() * self._weight_norms
         scores = contributions.new_zeros(len(contributions), len(self._usage) + 1)
         scores.index_add_(1, self._experts, contributions)

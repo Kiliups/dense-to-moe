@@ -20,8 +20,9 @@ from transformers import (
 
 from shared import MoeConfig
 
+# Tokens per forward pass through the cache, so a long call's activations fit in memory.
 FORWARD_TOKENS = 4096
-# New tokens replayed at most, split equally over the tasks.
+# Tokens run through the model at most, split equally over the tasks.
 REPLAY_TOKENS = 1_000_000
 
 
@@ -52,26 +53,28 @@ def load_model(*, config: MoeConfig) -> PreTrainedModel:
 def replay(*, config: MoeConfig) -> list[Graph]:
     """Return per layer the shared neurons and the correlation graph of the routed ones."""
     model = load_model(config=config)
-    layers = [_Layer(down_proj=layer.mlp.down_proj) for layer in model.model.layers]
+    neurons = model.model.layers[0].mlp.down_proj.in_features
+    # Pinned memory lets the GPU copy the products by DMA instead of a single core memcpy.
+    staging = torch.empty(neurons, neurons, pin_memory=True)
+    layers = [
+        _Layer(down_proj=layer.mlp.down_proj, staging=staging) for layer in model.model.layers
+    ]
     feed(model=model, config=config, layers=layers)
     return [layer.graph(routed_count=config.experts * config.expert_width) for layer in layers]
 
 
 def feed(*, model: PreTrainedModel, config: MoeConfig, layers: list[Any]) -> dict[str, int]:
-    """Run every calibration model call through the model and return the new tokens per task."""
+    """Run every calibration sample through the model and return the tokens per task."""
     tokens_per_task: dict[str, int] = {}
     # The progress bar goes to the terminal only, not into console.log.
     progress = Progress(console=Console(file=sys.__stderr__), transient=True)
     bar = progress.add_task("replaying", total=REPLAY_TOKENS)
     with torch.inference_mode(), progress:
-        cache, cached = DynamicCache(config=model.config), 0
-        for task, tokens, start in _model_calls(log_dir=config.log / "inspect"):
-            # A call that extends the previous one continues its cache, any other starts over.
-            if start != cached:
-                cache, cached = DynamicCache(config=model.config), 0
-            for offset in range(cached, len(tokens), FORWARD_TOKENS):
-                for layer in layers:
-                    layer.task, layer.start = task, max(start - offset, 0)
+        for task, tokens in _samples(log_dir=config.log / "inspect"):
+            for layer in layers:
+                layer.task = task
+            cache = DynamicCache(config=model.config)
+            for offset in range(0, len(tokens), FORWARD_TOKENS):
                 model(
                     input_ids=torch.tensor(
                         [tokens[offset : offset + FORWARD_TOKENS]], device=model.device
@@ -79,33 +82,34 @@ def feed(*, model: PreTrainedModel, config: MoeConfig, layers: list[Any]) -> dic
                     past_key_values=cache,
                     logits_to_keep=1,
                 )
-            cached = len(tokens)
-            tokens_per_task[task] = tokens_per_task.get(task, 0) + len(tokens) - start
-            progress.update(bar, description=f"replaying {task}", advance=len(tokens) - start)
+            tokens_per_task[task] = tokens_per_task.get(task, 0) + len(tokens)
+            progress.update(bar, description=f"replaying {task}", advance=len(tokens))
     return tokens_per_task
 
 
 class _Layer:
     """Collects how much each MLP neuron contributes to the layer output."""
 
-    def __init__(self, *, down_proj: torch.nn.Linear) -> None:
+    def __init__(self, *, down_proj: torch.nn.Linear, staging: torch.Tensor) -> None:
         neurons = down_proj.in_features
+        self._staging = staging  # shared by all layers, they run one after another
         self._weight_norms = down_proj.weight.float().norm(dim=0)
         self._tokens = 0
         self._sums = torch.zeros(neurons)
         self._products = torch.zeros(neurons, neurons)
         self._active = torch.zeros(neurons, dtype=torch.int64)
         self.task = ""
-        self.start = 0  # tokens before it were already seen in an earlier call
         down_proj.register_forward_pre_hook(self._collect)
 
     def _collect(self, _: torch.nn.Module, inputs: tuple[torch.Tensor]) -> None:  # noqa: PLR0917
-        contributions = inputs[0][0, self.start :].float().abs() * self._weight_norms
-        if not len(contributions):
-            return
-        self._tokens += len(contributions)
-        self._sums += contributions.sum(dim=0).cpu()
-        self._products += (contributions.T @ contributions).cpu()
+        activations = inputs[0][0].abs()
+        self._tokens += len(activations)
+        # The correlation does not change with the weight norms, so the sums and products skip
+        # them, which keeps the bf16 activations exact in a fast matmul that accumulates in fp32.
+        self._sums += activations.sum(dim=0, dtype=torch.float32).cpu()
+        products = torch.mm(activations.T, activations, out_dtype=torch.float32)
+        self._products += self._staging.copy_(products)
+        contributions = activations * self._weight_norms
         self._active += (contributions > contributions.mean(dim=1, keepdim=True)).sum(dim=0).cpu()
 
     def graph(self, *, routed_count: int) -> Graph:
@@ -114,35 +118,31 @@ class _Layer:
         shared = by_activity[:shared_count].sort().values
         routed = by_activity[shared_count:].sort().values
         mean = self._sums[routed].double() / self._tokens
-        products = self._products[routed[:, None], routed].double()
-        covariance = products / self._tokens - mean.outer(mean)
+        covariance = self._products[routed[:, None], routed].double().div_(self._tokens)
+        del self._products  # the graphs of all layers pile up, so free the products early
+        # In place, since every 16384 x 16384 double temporary takes 2 GB.
+        covariance.addr_(mean, mean, alpha=-1)
         std = covariance.diagonal().sqrt()
-        correlation = (covariance / std.outer(std)).nan_to_num().clamp(min=0).float()
+        correlation = covariance.div_(std).div_(std[:, None]).nan_to_num_().clamp_(min=0).float()
         return Graph(shared=shared, correlation=correlation)
 
 
-def _model_calls(*, log_dir: Path) -> Iterator[tuple[str, list[int], int]]:
-    """Yield the tokens of every model call and where its new tokens start."""
+def _samples(*, log_dir: Path) -> Iterator[tuple[str, list[int]]]:
+    """Yield the tokens of every sample's last model call, which holds the whole conversation."""
     logs = list_eval_logs(str(log_dir))
     for log in logs:
         share = REPLAY_TOKENS // len(logs)
         for sample in read_eval_log_samples(log, all_samples_required=False):
-            previous: list[int] = []
-            for event in sample.events:
-                if share > 0 and isinstance(event, ModelEvent) and event.call and not event.error:
-                    response = cast("dict[str, Any]", event.call.response)
-                    tokens = response["prompt_token_ids"] + response["choices"][0]["token_ids"]
-                    start = _shared_prefix(first=previous, second=tokens)
-                    tokens = tokens[: start + share]
-                    share -= len(tokens) - start
-                    yield log.task, tokens, start
-                    previous = tokens
-            if share <= 0:
+            calls = [
+                event.call
+                for event in sample.events
+                if isinstance(event, ModelEvent) and event.call and not event.error
+            ]
+            if calls:
+                response = cast("dict[str, Any]", calls[-1].response)
+                tokens = response["prompt_token_ids"] + response["choices"][0]["token_ids"]
+                tokens = tokens[:share]
+                share -= len(tokens)
+                yield log.task, tokens
+            if not share:
                 break
-
-
-def _shared_prefix(*, first: list[int], second: list[int]) -> int:
-    length = 0
-    while length < min(len(first), len(second)) and first[length] == second[length]:
-        length += 1
-    return length
