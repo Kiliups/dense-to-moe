@@ -1,6 +1,8 @@
 import sys
 
 from accelerate import init_empty_weights
+from rich.console import Console
+from rich.progress import track
 from transformers import AutoConfig, AutoModelForCausalLM
 
 from moe.calibration import Calibration
@@ -19,7 +21,11 @@ def main() -> None:
     if "--resume" not in sys.argv or not any(config.log.parent.glob("*/inspect")):
         Calibration(config=config).execute()
     profiles = replay(config=config)
-    assignments = [cluster(profiles=layer, config=config) for layer in profiles]
+    # The progress bar goes to the terminal only, not into console.log.
+    layers = track(
+        profiles, description="clustering", console=Console(file=sys.__stderr__), transient=True
+    )
+    assignments = [cluster(profiles=layer, config=config) for layer in layers]
     save_experts(assignments=assignments, config=config)
     router_error = log_router_error(assignments=assignments, config=config)
     save_metrics(router_error=router_error, config=config)
