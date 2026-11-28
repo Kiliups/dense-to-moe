@@ -1,3 +1,5 @@
+import sys
+
 from accelerate import init_empty_weights
 from transformers import AutoConfig, AutoModelForCausalLM
 
@@ -13,7 +15,9 @@ from utils.log import logger
 def main() -> None:
     config = load_config(config=MoeConfig)
     _log_active_parameters(config=config)
-    Calibration(config=config).execute()
+    # --resume replays the latest calibration in the log dir, if there is one.
+    if "--resume" not in sys.argv or not any(config.log.parent.glob("*/inspect")):
+        Calibration(config=config).execute()
     profiles = replay(config=config)
     assignments = [cluster(profiles=layer, config=config) for layer in profiles]
     save_experts(assignments=assignments, config=config)
