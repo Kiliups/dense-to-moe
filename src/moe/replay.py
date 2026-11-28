@@ -56,11 +56,14 @@ def replay(*, config: MoeConfig) -> list[Graph]:
     neurons = model.model.layers[0].mlp.down_proj.in_features
     # Pinned memory lets the GPU copy the products by DMA instead of a single core memcpy.
     staging = torch.empty(neurons, neurons, pin_memory=True)
+    routed_count = config.experts * config.expert_width
+    kept = neurons - routed_count + config.active_experts * config.expert_width
     layers = [
-        _Layer(down_proj=layer.mlp.down_proj, staging=staging) for layer in model.model.layers
+        _Layer(down_proj=layer.mlp.down_proj, staging=staging, kept=kept)
+        for layer in model.model.layers
     ]
     feed(model=model, config=config, layers=layers)
-    return [layer.graph(routed_count=config.experts * config.expert_width) for layer in layers]
+    return [layer.graph(routed_count=routed_count) for layer in layers]
 
 
 def feed(*, model: PreTrainedModel, config: MoeConfig, layers: list[Any]) -> dict[str, int]:
@@ -88,35 +91,39 @@ def feed(*, model: PreTrainedModel, config: MoeConfig, layers: list[Any]) -> dic
 
 
 class _Layer:
-    """Collects how much each MLP neuron contributes to the layer output."""
+    """Collects each MLP neuron's output energy and which neurons are kept for the same tokens."""
 
-    def __init__(self, *, down_proj: torch.nn.Linear, staging: torch.Tensor) -> None:
+    def __init__(self, *, down_proj: torch.nn.Linear, staging: torch.Tensor, kept: int) -> None:
         neurons = down_proj.in_features
         self._staging = staging  # shared by all layers, they run one after another
         self._weight_norms = down_proj.weight.float().norm(dim=0)
+        self._kept = kept
         self._tokens = 0
+        self._energy = torch.zeros(neurons)
         self._sums = torch.zeros(neurons)
         self._products = torch.zeros(neurons, neurons)
-        self._active = torch.zeros(neurons, dtype=torch.int64)
         self.task = ""
         down_proj.register_forward_pre_hook(self._collect)
 
     def _collect(self, _: torch.nn.Module, inputs: tuple[torch.Tensor]) -> None:  # noqa: PLR0917
-        activations = inputs[0][0].abs()
+        activations = inputs[0][0]
         self._tokens += len(activations)
-        # The correlation does not change with the weight norms, so the sums and products skip
-        # them, which keeps the bf16 activations exact in a fast matmul that accumulates in fp32.
-        self._sums += activations.sum(dim=0, dtype=torch.float32).cpu()
-        products = torch.mm(activations.T, activations, out_dtype=torch.float32)
+        contributions = activations.abs() * self._weight_norms
+        self._energy += contributions.square().sum(dim=0).cpu()
+        # A token keeps the neurons that contribute the most, as many as its MoE keeps, so the
+        # correlation of these 0/1 masks groups neurons that are kept for the same tokens.
+        top = contributions.topk(self._kept, dim=1).indices
+        kept = torch.zeros_like(activations).scatter_(1, top, value=1)
+        self._sums += kept.sum(dim=0, dtype=torch.float32).cpu()
+        products = torch.mm(kept.T, kept, out_dtype=torch.float32)
         self._products += self._staging.copy_(products)
-        contributions = activations * self._weight_norms
-        self._active += (contributions > contributions.mean(dim=1, keepdim=True)).sum(dim=0).cpu()
 
     def graph(self, *, routed_count: int) -> Graph:
-        shared_count = len(self._active) - routed_count
-        by_activity = self._active.argsort(descending=True)
-        shared = by_activity[:shared_count].sort().values
-        routed = by_activity[shared_count:].sort().values
+        # The neurons with the most output energy are shared, so every token keeps them.
+        shared_count = len(self._energy) - routed_count
+        by_energy = self._energy.argsort(descending=True)
+        shared = by_energy[:shared_count].sort().values
+        routed = by_energy[shared_count:].sort().values
         mean = self._sums[routed].double() / self._tokens
         covariance = self._products[routed[:, None], routed].double().div_(self._tokens)
         del self._products  # the graphs of all layers pile up, so free the products early

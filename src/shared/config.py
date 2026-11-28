@@ -53,8 +53,8 @@ class MoeConfig(TaskConfig):
     active_experts: int
 
     def __post_init__(self) -> None:
-        if self.experts.bit_count() != 1 or self.expert_width.bit_count() != 1:
-            raise ValueError("experts and expert_width must be powers of two")
+        if self.expert_width.bit_count() != 1:
+            raise ValueError("expert_width must be a power of two")
 
 
 def load_config[T: Config](*, config: type[T]) -> T:
