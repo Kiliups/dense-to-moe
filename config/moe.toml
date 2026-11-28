@@ -3,9 +3,9 @@ context = 163840
 kv = "fp8_e4m3"
 min_p = 0.0
 # The 17408 neurons per layer not in an expert are shared: 17408 - 208 * 64 = 4096.
-experts = 208
+experts = 240
 expert_width = 64
-active_experts = 16
+active_experts = 20
 
 [samples]
 swe_rebench_v2 = 4

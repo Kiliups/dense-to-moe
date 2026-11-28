@@ -22,5 +22,6 @@ def save_metrics(*, router_error: dict[str, Any], config: MoeConfig) -> None:
         "active_experts": active_steps(config=config),
         "tokens": router_error["tokens"],
         "layers": router_error["layers"],
+        "logit_error": router_error["logit_error"],
     }
     (config.log / "moe.json").write_text(json.dumps(metrics, indent=2, default=str))

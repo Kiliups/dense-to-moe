@@ -1,7 +1,6 @@
 import gc
 import sys
 from collections.abc import Iterator
-from pathlib import Path
 from typing import Any, cast
 
 import torch
@@ -23,7 +22,7 @@ from shared import MoeConfig
 FORWARD_TOKENS = 4096
 # Tokens per activation profile, short like ExpertWeaver's samples. Each forward pass is split
 # into them, so no profile spans two samples.
-PROFILE_TOKENS = 256
+PROFILE_TOKENS = 1024
 
 
 def load_model(*, config: MoeConfig) -> PreTrainedModel:
@@ -48,21 +47,18 @@ def replay(*, config: MoeConfig) -> list[torch.Tensor]:
     """Return per layer the profiles x neurons matrix of mean gate activations."""
     model = load_model(config=config)
     layers = [_Layer(mlp=layer.mlp) for layer in model.model.layers]
-    feed(model=model, config=config, layers=layers)
+    _feed(model=model, config=config)
     return [layer.profiles() for layer in layers]
 
 
-def feed(*, model: PreTrainedModel, config: MoeConfig, layers: list[Any]) -> dict[str, int]:
-    """Run every calibration sample through the model and return the tokens per task."""
-    tokens_per_task: dict[str, int] = {}
+def _feed(*, model: PreTrainedModel, config: MoeConfig) -> None:
+    """Run every calibration sample through the model."""
     # The progress bar goes to the terminal only, not into console.log.
     progress = Progress(console=Console(file=sys.__stderr__), transient=True)
-    samples = list(_samples(log_dir=max(config.log.parent.glob("*/inspect"))))
+    samples = list(calibration_samples(config=config))
     bar = progress.add_task("replaying", total=sum(len(tokens) for _, tokens in samples))
     with torch.inference_mode(), progress:
         for task, tokens in samples:
-            for layer in layers:
-                layer.task = task
             cache = DynamicCache(config=model.config)
             for offset in range(0, len(tokens), FORWARD_TOKENS):
                 model(
@@ -72,9 +68,7 @@ def feed(*, model: PreTrainedModel, config: MoeConfig, layers: list[Any]) -> dic
                     past_key_values=cache,
                     logits_to_keep=1,
                 )
-            tokens_per_task[task] = tokens_per_task.get(task, 0) + len(tokens)
             progress.update(bar, description=f"replaying {task}", advance=len(tokens))
-    return tokens_per_task
 
 
 class _Layer:
@@ -82,7 +76,6 @@ class _Layer:
 
     def __init__(self, *, mlp: torch.nn.Module) -> None:
         self._profiles: list[torch.Tensor] = []
-        self.task = ""
         mlp.act_fn.register_forward_hook(self._collect)
 
     def _collect(self, _: torch.nn.Module, __: tuple[torch.Tensor], gates: torch.Tensor) -> None:  # noqa: PLR0917
@@ -95,9 +88,9 @@ class _Layer:
         return torch.cat(self._profiles)
 
 
-def _samples(*, log_dir: Path) -> Iterator[tuple[str, list[int]]]:
+def calibration_samples(*, config: MoeConfig) -> Iterator[tuple[str, list[int]]]:
     """Yield the tokens of every sample's last model call, which holds the whole conversation."""
-    for log in list_eval_logs(str(log_dir)):
+    for log in list_eval_logs(str(max(config.log.parent.glob("*/inspect")))):
         for sample in read_eval_log_samples(log, all_samples_required=False):
             calls = [
                 event.call
