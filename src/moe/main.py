@@ -9,7 +9,8 @@ from moe.calibration import Calibration
 from moe.cluster import cluster
 from moe.error import log_router_error
 from moe.replay import replay
-from moe.report import save_experts, save_metrics
+from moe.report import save_adapters, save_experts, save_metrics
+from moe.tune import tune
 from shared import MoeConfig, load_config
 from utils.log import logger
 
@@ -28,7 +29,10 @@ def main() -> None:
     assignments = [cluster(profiles=layer, config=config) for layer in layers]
     save_experts(assignments=assignments, config=config)
     router_error = log_router_error(assignments=assignments, config=config)
-    save_metrics(router_error=router_error, config=config)
+    adapters = tune(assignments=assignments, config=config)
+    save_adapters(adapters=adapters, config=config)
+    tuned_error = log_router_error(assignments=assignments, config=config, adapters=adapters)
+    save_metrics(router_error=router_error, tuned_error=tuned_error, config=config)
 
 
 def _log_active_parameters(*, config: MoeConfig) -> None:

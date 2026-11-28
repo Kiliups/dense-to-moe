@@ -1,1 +1,1 @@
-SHUFFLE_SEED = 42
+SEED = 42

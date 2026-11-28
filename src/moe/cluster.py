@@ -1,6 +1,7 @@
 import torch
 
 from shared import MoeConfig
+from utils import SEED
 
 ITERATIONS = 100  # k-means steps at most, it stops earlier once no neuron changes its expert
 
@@ -19,7 +20,7 @@ def cluster(*, profiles: torch.Tensor, config: MoeConfig) -> torch.Tensor:
 def _kmeans(*, features: torch.Tensor, experts: int, width: int) -> torch.Tensor:
     """Balanced k-means of the neurons' activation profiles into experts of equal width."""
     features = features.to("cuda" if torch.cuda.is_available() else "cpu")
-    generator = torch.Generator().manual_seed(0)
+    generator = torch.Generator().manual_seed(SEED)
     centroids = features[torch.randperm(len(features), generator=generator)[:experts]]
     parts = torch.full((len(features),), -1, device=features.device)
     for _ in range(ITERATIONS):

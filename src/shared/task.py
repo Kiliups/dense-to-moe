@@ -27,7 +27,7 @@ from rich.progress import track
 
 from shared.config import Config, TaskConfig
 from shared.server import BASE_URL, MODEL_NAME, serve_model
-from utils import SHUFFLE_SEED
+from utils import SEED
 from utils.log import logger, print_config, report, tidy_inspect_output
 
 CLIENT_TIMEOUT = 3 * 60 * 60
@@ -155,7 +155,7 @@ class TaskRunner[C: TaskConfig](ABC):
         if isinstance(samples, dict):
             samples = samples[name.removeprefix("_")]
         count = _sample_count(samples=samples, total=len(task.dataset))
-        task.dataset.shuffle(seed=SHUFFLE_SEED)
+        task.dataset.shuffle(seed=SEED)
         dataset = task.dataset[:count]
         dataset.sort(reverse=True, key=lambda sample: _agent_timeout(metadata=sample.metadata) or 0)
         return task_with(task, dataset=dataset)

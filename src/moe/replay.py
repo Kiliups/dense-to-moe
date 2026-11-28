@@ -1,4 +1,5 @@
 import gc
+import random
 import sys
 from collections.abc import Iterator
 from typing import Any, cast
@@ -17,6 +18,7 @@ from transformers import (
 )
 
 from shared import MoeConfig
+from utils import SEED
 
 # Tokens per forward pass through the cache, so a long call's activations fit in memory.
 FORWARD_TOKENS = 4096
@@ -46,17 +48,17 @@ def replay(*, config: MoeConfig) -> list[torch.Tensor]:
     """Return per layer the profiles x neurons matrix of mean gate activations."""
     model = load_model(config=config)
     layers = [_Layer(mlp=layer.mlp) for layer in model.model.layers]
-    _feed(model=model, config=config)
+    feed(model=model, samples=calibration_samples(config=config), description="replaying")
     return [layer.profiles() for layer in layers]
 
 
-def _feed(*, model: PreTrainedModel, config: MoeConfig) -> None:
-    """Run every calibration sample through the model."""
+def feed(*, model: PreTrainedModel, samples: list[tuple[str, list[int]]], description: str) -> None:
+    """Run the samples through the model."""
     # The progress bar goes to the terminal only, not into console.log.
     progress = Progress(console=Console(file=sys.__stderr__), transient=True)
-    samples = calibration_samples(config=config)
-    bar = progress.add_task("replaying", total=sum(len(tokens) for _, tokens in samples))
-    with torch.inference_mode(), progress:
+    bar = progress.add_task(description, total=sum(len(tokens) for _, tokens in samples))
+    # Not inference mode, whose tensors the tuning's hooks cannot train on.
+    with torch.no_grad(), progress:
         for task, tokens in samples:
             cache = DynamicCache(config=model.config)
             for offset in range(0, len(tokens), FORWARD_TOKENS):
@@ -67,7 +69,7 @@ def _feed(*, model: PreTrainedModel, config: MoeConfig) -> None:
                     past_key_values=cache,
                     logits_to_keep=1,
                 )
-            progress.update(bar, description=f"replaying {task}", advance=len(tokens))
+            progress.update(bar, description=f"{description} {task}", advance=len(tokens))
 
 
 class _Layer:
@@ -75,7 +77,7 @@ class _Layer:
 
     def __init__(self, *, mlp: torch.nn.Module) -> None:
         self._profiles: list[torch.Tensor] = []
-        mlp.act_fn.register_forward_hook(self._collect)
+        cast("torch.nn.Module", mlp.act_fn).register_forward_hook(self._collect)
 
     def _collect(self, _: torch.nn.Module, __: tuple[torch.Tensor], gates: torch.Tensor) -> None:  # noqa: PLR0917
         chunks = gates[0].split(PROFILE_TOKENS)
@@ -88,7 +90,8 @@ class _Layer:
 
 
 def calibration_samples(*, config: MoeConfig) -> list[tuple[str, list[int]]]:
-    """Return the first samples of every task, cut to its share of config.calibration_tokens."""
+    """Return the first samples of every task, cut to its share of config.calibration_tokens and
+    shuffled, so the tuning sees the tasks mixed."""
     samples = list(_samples(config=config))
     tasks = {task for task, _ in samples}
     remaining = dict.fromkeys(tasks, config.calibration_tokens // len(tasks))
@@ -97,6 +100,7 @@ def calibration_samples(*, config: MoeConfig) -> list[tuple[str, list[int]]]:
         if tokens := tokens[: remaining[task]]:
             calibration.append((task, tokens))
             remaining[task] -= len(tokens)
+    random.Random(SEED).shuffle(calibration)  # noqa: S311
     return calibration
 
 

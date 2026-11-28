@@ -6,6 +6,7 @@ from typing import Any
 import torch
 
 from moe.error import active_steps
+from moe.layer import Adapter
 from shared import MoeConfig
 
 
@@ -14,7 +15,14 @@ def save_experts(*, assignments: list[torch.Tensor], config: MoeConfig) -> None:
     torch.save(torch.stack(assignments).short(), config.log / "experts.pt")
 
 
-def save_metrics(*, router_error: dict[str, Any], config: MoeConfig) -> None:
+def save_adapters(*, adapters: list[Adapter], config: MoeConfig) -> None:
+    """Save the router and correction per layer, into data since they are large."""
+    torch.save([adapter.state_dict() for adapter in adapters], config.data / "adapters.pt")
+
+
+def save_metrics(
+    *, router_error: dict[str, Any], tuned_error: dict[str, Any], config: MoeConfig
+) -> None:
     """Save the run's commit, config and per layer metrics to compare runs later."""
     metrics = {
         "commit": os.environ["COMMIT"],
@@ -23,5 +31,6 @@ def save_metrics(*, router_error: dict[str, Any], config: MoeConfig) -> None:
         "tokens": router_error["tokens"],
         "layers": router_error["layers"],
         "logit_error": router_error["logit_error"],
+        "tuned": {"layers": tuned_error["layers"], "logit_error": tuned_error["logit_error"]},
     }
     (config.log / "moe.json").write_text(json.dumps(metrics, indent=2, default=str))
