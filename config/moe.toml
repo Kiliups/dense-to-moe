@@ -2,10 +2,10 @@ model = "RedHatAI/Qwen3.8-27B-INT4"
 context = 163840
 kv = "fp8_e4m3"
 min_p = 0.0
-# The 17408 neurons per layer not in an expert are shared: 17408 - 208 * 64 = 4096.
-experts = 240
+# The 17408 neurons per layer not in an expert are shared: 17408 - 144 * 64 = 8192.
+experts = 144
 expert_width = 64
-active_experts = 20
+active_experts = 8
 calibration_tokens = 1_000_000
 epochs = 4
 
