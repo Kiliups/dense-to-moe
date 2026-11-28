@@ -5,9 +5,9 @@ min_p = 0.0
 shared = 1024
 
 [samples]
-swe_rebench_v2 = 2
-facet_terminal = 11
-open_science = 675
+swe_rebench_v2 = 4
+facet_terminal = 8
+open_science = 256
 
 [v100]
 parallel = 2
