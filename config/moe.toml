@@ -7,9 +7,9 @@ expert_width = 128
 active_experts = 8
 
 [samples]
-swe_rebench_v2 = 6
-facet_terminal = 12
-open_science = 400
+swe_rebench_v2 = 4
+facet_terminal = 8
+open_science = 256
 
 [v100]
 parallel = 2
