@@ -9,8 +9,6 @@ from moe.replay import FORWARD_TOKENS, calibration_samples, load_model
 from shared import MoeConfig
 
 STEPS = 3  # powers of two compared below and above config.active_experts
-# Tokens the layer and logit errors are measured on, an equal share per task from its first samples.
-ERROR_TOKENS = 1_000_000
 
 
 def active_steps(*, config: MoeConfig) -> list[int]:
@@ -50,26 +48,13 @@ def _logit_error(
     actives = [None, *active_steps(config=config)]
     losses = torch.zeros(len(actives))
     tokens_per_task: dict[str, int] = {}
-    for task, tokens in _error_samples(config=config):
+    for task, tokens in calibration_samples(config=config):
         for index, active in enumerate(actives):
             for layer in layers:
                 layer.task, layer.route = task, active
             losses[index] += _loss(model=model, tokens=tokens)
         tokens_per_task[task] = tokens_per_task.get(task, 0) + len(tokens)
     return tokens_per_task, (losses[1:] / losses[0] - 1).tolist()
-
-
-def _error_samples(*, config: MoeConfig) -> list[tuple[str, list[int]]]:
-    """Return the first samples of every task, cut to its share of ERROR_TOKENS."""
-    samples = list(calibration_samples(config=config))
-    tasks = {task for task, _ in samples}
-    remaining = dict.fromkeys(tasks, ERROR_TOKENS // len(tasks))
-    error_samples = []
-    for task, tokens in samples:
-        if tokens := tokens[: remaining[task]]:
-            error_samples.append((task, tokens))
-            remaining[task] -= len(tokens)
-    return error_samples
 
 
 @torch.inference_mode()

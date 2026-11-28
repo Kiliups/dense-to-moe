@@ -51,6 +51,7 @@ class MoeConfig(TaskConfig):
     experts: int
     expert_width: int
     active_experts: int
+    calibration_tokens: int
 
     def __post_init__(self) -> None:
         if self.expert_width.bit_count() != 1:

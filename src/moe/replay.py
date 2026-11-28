@@ -27,8 +27,7 @@ PROFILE_TOKENS = 1024
 
 def load_model(*, config: MoeConfig) -> PreTrainedModel:
     gc.collect()  # accelerate's hooks keep a previous model alive in reference cycles
-    # The KV cache grows with every call, which fragments the default allocator into OOMs.
-    torch.cuda.memory._set_allocator_settings("expandable_segments:True")  # noqa: SLF001
+    torch._C._accelerator_setAllocatorSettings("expandable_segments:True")  # noqa: SLF001
     model_config = AutoConfig.from_pretrained(config.model)
     quantization = model_config.quantization_config
     quantization["ignore"] = [
@@ -55,7 +54,7 @@ def _feed(*, model: PreTrainedModel, config: MoeConfig) -> None:
     """Run every calibration sample through the model."""
     # The progress bar goes to the terminal only, not into console.log.
     progress = Progress(console=Console(file=sys.__stderr__), transient=True)
-    samples = list(calibration_samples(config=config))
+    samples = calibration_samples(config=config)
     bar = progress.add_task("replaying", total=sum(len(tokens) for _, tokens in samples))
     with torch.inference_mode(), progress:
         for task, tokens in samples:
@@ -88,7 +87,20 @@ class _Layer:
         return torch.cat(self._profiles)
 
 
-def calibration_samples(*, config: MoeConfig) -> Iterator[tuple[str, list[int]]]:
+def calibration_samples(*, config: MoeConfig) -> list[tuple[str, list[int]]]:
+    """Return the first samples of every task, cut to its share of config.calibration_tokens."""
+    samples = list(_samples(config=config))
+    tasks = {task for task, _ in samples}
+    remaining = dict.fromkeys(tasks, config.calibration_tokens // len(tasks))
+    calibration = []
+    for task, tokens in samples:
+        if tokens := tokens[: remaining[task]]:
+            calibration.append((task, tokens))
+            remaining[task] -= len(tokens)
+    return calibration
+
+
+def _samples(*, config: MoeConfig) -> Iterator[tuple[str, list[int]]]:
     """Yield the tokens of every sample's last model call, which holds the whole conversation."""
     for log in list_eval_logs(str(max(config.log.parent.glob("*/inspect")))):
         for sample in read_eval_log_samples(log, all_samples_required=False):

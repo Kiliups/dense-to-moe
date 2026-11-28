@@ -6,6 +6,7 @@ min_p = 0.0
 experts = 240
 expert_width = 64
 active_experts = 20
+calibration_tokens = 1_000_000
 
 [samples]
 swe_rebench_v2 = 4
