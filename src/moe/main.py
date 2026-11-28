@@ -21,16 +21,21 @@ def main() -> None:
     # --resume replays the latest calibration in the log dir, if there is one.
     if "--resume" not in sys.argv or not any(config.log.parent.glob("*/inspect")):
         Calibration(config=config).execute()
+    logger.info("replay")
     profiles = replay(config=config)
+    logger.info("clustering")
     # The progress bar goes to the terminal only, not into console.log.
     layers = track(
         profiles, description="clustering", console=Console(file=sys.__stderr__), transient=True
     )
     assignments = [cluster(profiles=layer, config=config) for layer in layers]
     save_experts(assignments=assignments, config=config)
+    logger.info("router error")
     router_error = log_router_error(assignments=assignments, config=config)
+    logger.info("tuning")
     adapters = tune(assignments=assignments, config=config)
     save_adapters(adapters=adapters, config=config)
+    logger.info("tuned router error")
     tuned_error = log_router_error(assignments=assignments, config=config, adapters=adapters)
     save_metrics(router_error=router_error, tuned_error=tuned_error, config=config)
 
