@@ -8,7 +8,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from huggingface_hub import snapshot_download
 
-from utils.log import log_to, logger
+from utils.log import log_to, logger, print_config
 
 ROOT = Path(__file__).parents[2]
 CONFIG_DIR = ROOT / "config"
@@ -74,7 +74,9 @@ def load_config[T: Config](*, config: type[T]) -> T:
     logger.info("commit: %s", os.environ["COMMIT"])
     values = {**shared, **values.get(gpu.value, {})}
     values["model"] = _resolve_model(model=values["model"], storage=storage)
-    return config(**values, gpu=gpu, log=log, data=data)
+    loaded = config(**values, gpu=gpu, log=log, data=data)
+    print_config(config=loaded)
+    return loaded
 
 
 def _resolve_model(*, model: str, storage: Path) -> str:

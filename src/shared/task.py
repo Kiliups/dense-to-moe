@@ -28,7 +28,7 @@ from rich.progress import track
 from shared.config import Config, TaskConfig
 from shared.server import BASE_URL, MODEL_NAME, serve_model
 from utils import SEED
-from utils.log import logger, print_config, report, tidy_inspect_output
+from utils.log import logger, report, tidy_inspect_output
 
 CLIENT_TIMEOUT = 3 * 60 * 60
 PULL_WORKERS = 12
@@ -63,7 +63,6 @@ class TaskRunner[C: TaskConfig](ABC):
         """Return the phases, which run one after another."""
 
     def execute(self) -> None:
-        print_config(config=self._config)
         tidy_inspect_output()
         self._prepare_tasks()
         self._pull_images()
