@@ -26,8 +26,11 @@ def log_router_error(*, assignments: list[torch.Tensor], config: MoeConfig) -> d
     table = Table(
         "Layer", *(f"k={k}" for k in active_steps(config=config)), title="Perfect router error"
     )
-    for index, layer in enumerate(layers):
-        table.add_row(str(index), *(f"{error:.4f}" for error in layer.error(task=None)))
+    errors = [layer.error(task=None) for layer in layers]
+    for index, layer_errors in enumerate(errors):
+        table.add_row(str(index), *(f"{error:.4f}" for error in layer_errors))
+    table.add_section()
+    table.add_row("mean", *(f"{error:.4f}" for error in torch.tensor(errors).mean(dim=0)))
     Console().print(table)
     return {"tokens": tokens, "layers": [layer.metrics() for layer in layers]}
 
