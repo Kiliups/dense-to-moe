@@ -49,7 +49,7 @@ def replay(*, config: MoeConfig) -> list[Graph]:
     bar = progress.add_task("replaying", total=REPLAY_TOKENS)
     with torch.inference_mode(), progress:
         cache, cached = DynamicCache(config=model.config), 0
-        for tokens, start in _model_calls(log_dir=config.log / "inspect"):
+        for tokens, start in _model_calls(log_dir=max(config.log.parent.glob("*/inspect"))):
             # A call that extends the previous one continues its cache, any other starts over.
             if start != cached:
                 cache, cached = DynamicCache(config=model.config), 0
