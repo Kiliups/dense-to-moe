@@ -73,7 +73,7 @@ def feed(*, model: PreTrainedModel, config: MoeConfig, layers: list[Any]) -> dic
     progress = Progress(console=Console(file=sys.__stderr__), transient=True)
     bar = progress.add_task("replaying", total=REPLAY_TOKENS)
     with torch.inference_mode(), progress:
-        for task, tokens in _samples(log_dir=config.log / "inspect"):
+        for task, tokens in _samples(log_dir=max(config.log.parent.glob("*/inspect"))):
             for layer in layers:
                 layer.task = task
             cache = DynamicCache(config=model.config)

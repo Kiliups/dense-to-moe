@@ -25,7 +25,7 @@ endif
 
 run:
 	@mkdir -p $(STORAGE_DIR)/.cache/huggingface $(CACHE_DIR)/$(GPU)
-	docker compose run --build --rm app $(CMD)
+	docker compose run --build --rm app $(CMD) $(ARGS)
 
 benchmark: CMD := python -m benchmark.main
 benchmark: run
