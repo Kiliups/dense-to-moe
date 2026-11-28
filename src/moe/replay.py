@@ -23,6 +23,9 @@ from shared import MoeConfig
 FORWARD_TOKENS = 4096
 # Tokens run through the model at most, split equally over the tasks.
 REPLAY_TOKENS = 1_000_000
+# Tokens per activation profile, short like ExpertWeaver's samples. Each forward pass is split
+# into them, so no profile spans two samples.
+PROFILE_TOKENS = 512
 
 
 def load_model(*, config: MoeConfig) -> PreTrainedModel:
@@ -44,7 +47,7 @@ def load_model(*, config: MoeConfig) -> PreTrainedModel:
 
 
 def replay(*, config: MoeConfig) -> list[torch.Tensor]:
-    """Return per layer the samples x neurons matrix of mean gate activations."""
+    """Return per layer the profiles x neurons matrix of mean gate activations."""
     model = load_model(config=config)
     layers = [_Layer(mlp=layer.mlp) for layer in model.model.layers]
     feed(model=model, config=config, layers=layers)
@@ -76,27 +79,21 @@ def feed(*, model: PreTrainedModel, config: MoeConfig, layers: list[Any]) -> dic
 
 
 class _Layer:
-    """Collects each neuron's mean gate activation Swish(x W_gate) per sample, as ExpertWeaver."""
+    """Collects each neuron's mean gate activation Swish(x W_gate) per PROFILE_TOKENS tokens."""
 
     def __init__(self, *, mlp: torch.nn.Module) -> None:
-        self._neurons = mlp.down_proj.in_features
-        self._sums: list[torch.Tensor] = []
-        self._tokens: list[int] = []
+        self._profiles: list[torch.Tensor] = []
+        self.task = ""
         mlp.act_fn.register_forward_hook(self._collect)
 
-    def _start(self, _: str) -> None:
-        """Feed sets the task before every sample, which starts the sample's profile."""
-        self._sums.append(torch.zeros(self._neurons))
-        self._tokens.append(0)
-
-    task = property(fset=_start)
-
     def _collect(self, _: torch.nn.Module, __: tuple[torch.Tensor], gates: torch.Tensor) -> None:  # noqa: PLR0917
-        self._sums[-1] += gates[0].sum(dim=0, dtype=torch.float32).cpu()
-        self._tokens[-1] += gates.shape[1]
+        chunks = gates[0].split(PROFILE_TOKENS)
+        self._profiles.append(
+            torch.stack([chunk.mean(dim=0, dtype=torch.float32) for chunk in chunks]).cpu()
+        )
 
     def profiles(self) -> torch.Tensor:
-        return torch.stack(self._sums) / torch.tensor(self._tokens)[:, None]
+        return torch.cat(self._profiles)
 
 
 def _samples(*, log_dir: Path) -> Iterator[tuple[str, list[int]]]:
