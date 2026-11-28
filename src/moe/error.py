@@ -1,7 +1,9 @@
+import sys
 from typing import Any
 
 import torch
 from rich.console import Console
+from rich.progress import Progress
 from rich.table import Table
 from transformers import DynamicCache, PreTrainedModel
 
@@ -10,10 +12,12 @@ from moe.replay import FORWARD_TOKENS, calibration_samples, load_model
 from shared import MoeConfig
 
 STEPS = 3  # powers of two compared below and above config.active_experts
+# Fewer for the logit error, each of which costs a full forward pass over the tokens.
+LOSS_STEPS = 1
 
 
-def active_steps(*, config: MoeConfig) -> list[int]:
-    steps = (int(config.active_experts * 2.0**step) for step in range(-STEPS, STEPS + 1))
+def active_steps(*, config: MoeConfig, powers: int = STEPS) -> list[int]:
+    steps = (int(config.active_experts * 2.0**step) for step in range(-powers, powers + 1))
     return [active for active in steps if 1 <= active <= config.experts]
 
 
@@ -38,7 +42,13 @@ def log_router_error(
     table.add_section()
     table.add_row("mean", *(f"{error:.1%}" for error in torch.tensor(errors).mean(dim=0)))
     table.add_section()
-    table.add_row("loss", *(f"{loss:+.1%}" for loss in logit_error))
+    table.add_row(
+        "loss",
+        *(
+            f"{logit_error[k]:+.1%}" if k in logit_error else ""
+            for k in active_steps(config=config)
+        ),
+    )
     Console().print(table)
     layer_metrics = [layer.metrics() for layer in layers]
     return {"tokens": tokens, "layers": layer_metrics, "logit_error": logit_error}
@@ -46,20 +56,29 @@ def log_router_error(
 
 def _logit_error(
     *, model: PreTrainedModel, layers: list["_LayerError"], config: MoeConfig
-) -> tuple[dict[str, int], list[float]]:
+) -> tuple[dict[str, int], dict[int, float]]:
     """Return the tokens per task and per number of active experts how much the next token loss
     grows over dense."""
     # The dense pass (None) also measures the layer errors.
-    actives = [None, *active_steps(config=config)]
+    actives = [None, *active_steps(config=config, powers=LOSS_STEPS)]
     losses = torch.zeros(len(actives))
     tokens_per_task: dict[str, int] = {}
-    for task, tokens in calibration_samples(config=config):
-        for index, active in enumerate(actives):
-            for layer in layers:
-                layer.task, layer.route = task, active
-            losses[index] += _loss(model=model, tokens=tokens)
-        tokens_per_task[task] = tokens_per_task.get(task, 0) + len(tokens)
-    return tokens_per_task, (losses[1:] / losses[0] - 1).tolist()
+    samples = calibration_samples(config=config)
+    # The progress bar goes to the terminal only, not into console.log.
+    progress = Progress(console=Console(file=sys.__stderr__), transient=True)
+    total = len(actives) * sum(len(tokens) for _, tokens in samples)
+    bar = progress.add_task("router error", total=total)
+    with progress:
+        for task, tokens in samples:
+            for index, active in enumerate(actives):
+                for layer in layers:
+                    layer.task, layer.route = task, active
+                losses[index] += _loss(model=model, tokens=tokens)
+                progress.update(bar, description=f"router error {task}", advance=len(tokens))
+            tokens_per_task[task] = tokens_per_task.get(task, 0) + len(tokens)
+    return tokens_per_task, dict(
+        zip(actives[1:], (losses[1:] / losses[0] - 1).tolist(), strict=True)
+    )
 
 
 @torch.inference_mode()
