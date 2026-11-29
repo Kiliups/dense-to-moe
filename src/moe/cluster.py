@@ -6,10 +6,10 @@ from utils import SEED
 STABLE = 5
 
 
-def cluster(*, profiles: torch.Tensor, config: MoeConfig) -> torch.Tensor:
+def cluster(*, profiles: torch.Tensor, quantiles: torch.Tensor, config: MoeConfig) -> torch.Tensor:
     """Return the expert of every neuron, -1 for shared, as ExpertWeaver with fixed sizes."""
-    # The neurons with the highest absolute average activation are shared, the rest are routed.
-    routed = profiles.mean(dim=0).abs().argsort()[: config.experts * config.expert_width]
+    # The neurons with the highest contribution quantile are shared, the rest are routed.
+    routed = quantiles.argsort()[: config.experts * config.expert_width]
     assignment = torch.full((profiles.shape[1],), -1)
     assignment[routed] = _kmeans(
         features=profiles[:, routed].T, experts=config.experts, width=config.expert_width

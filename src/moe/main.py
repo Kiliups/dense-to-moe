@@ -30,7 +30,10 @@ def main() -> None:
     layers = track(
         profiles, description="clustering", console=Console(file=sys.__stderr__), transient=True
     )
-    assignments = [cluster(profiles=layer, config=config) for layer in layers]
+    assignments = [
+        cluster(profiles=profiles, quantiles=quantiles, config=config)
+        for profiles, quantiles in layers
+    ]
     save_experts(assignments=assignments, config=config)
     logger.info("router error")
     router_error = log_router_error(assignments=assignments, config=config)

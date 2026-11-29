@@ -1,4 +1,5 @@
 import gc
+import math
 import random
 import sys
 from collections.abc import Iterator
@@ -26,6 +27,7 @@ FORWARD_TOKENS = 4096
 # Tokens per activation profile, short like ExpertWeaver's samples. Each forward pass is split
 # into them, so no profile spans two samples.
 PROFILE_TOKENS = 1024
+SHARED_QUANTILE = 0.75  # of a neuron's contributions per token, the highest are shared
 
 
 def load_model(*, config: MoeConfig) -> PreTrainedModel:
@@ -52,12 +54,13 @@ def load_model(*, config: MoeConfig) -> PreTrainedModel:
     )
 
 
-def replay(*, config: MoeConfig) -> list[torch.Tensor]:
-    """Return per layer the profiles x neurons matrix of mean gate activations."""
+def replay(*, config: MoeConfig) -> list[tuple[torch.Tensor, torch.Tensor]]:
+    """Return per layer the profiles x neurons matrix of mean gate activations and each neuron's
+    SHARED_QUANTILE of its contributions, averaged over the forward passes."""
     model = load_model(config=config)
     layers = [_Layer(mlp=layer.mlp) for layer in model.model.layers]
     feed(model=model, samples=calibration_samples(config=config), description="replaying")
-    return [layer.profiles() for layer in layers]
+    return [(layer.profiles(), layer.quantiles()) for layer in layers]
 
 
 def feed(*, model: PreTrainedModel, samples: list[tuple[str, list[int]]], description: str) -> None:
@@ -81,11 +84,26 @@ def feed(*, model: PreTrainedModel, samples: list[tuple[str, list[int]]], descri
 
 
 class _Layer:
-    """Collects each neuron's mean gate activation Swish(x W_gate) per PROFILE_TOKENS tokens."""
+    """Collects each neuron's mean gate activation Swish(x W_gate) per PROFILE_TOKENS tokens and
+    its contribution quantile."""
 
     def __init__(self, *, mlp: torch.nn.Module) -> None:
         self._profiles: list[torch.Tensor] = []
         cast("torch.nn.Module", mlp.act_fn).register_forward_hook(self._collect)
+        down_proj = cast("torch.nn.Linear", mlp.down_proj)
+        self._weight_norms = down_proj.weight.float().norm(dim=0)
+        self._quantiles = torch.zeros_like(self._weight_norms)
+        self._tokens = 0
+        down_proj.register_forward_pre_hook(self._contribute)
+
+    def _contribute(self, _: torch.nn.Module, inputs: tuple[torch.Tensor]) -> None:  # noqa: PLR0917
+        contributions = inputs[0][0].float().abs() * self._weight_norms
+        rank = math.ceil(SHARED_QUANTILE * len(contributions))
+        self._quantiles += contributions.kthvalue(rank, dim=0).values * len(contributions)
+        self._tokens += len(contributions)
+
+    def quantiles(self) -> torch.Tensor:
+        return (self._quantiles / self._tokens).cpu()
 
     def _collect(self, _: torch.nn.Module, __: tuple[torch.Tensor], gates: torch.Tensor) -> None:  # noqa: PLR0917
         chunks = gates[0].split(PROFILE_TOKENS)
