@@ -3,7 +3,7 @@ import torch
 from shared import MoeConfig
 from utils import SEED
 
-ITERATIONS = 100  # k-means steps at most, it stops earlier once no neuron changes its expert
+STABLE = 5
 
 
 def cluster(*, profiles: torch.Tensor, config: MoeConfig) -> torch.Tensor:
@@ -23,10 +23,10 @@ def _kmeans(*, features: torch.Tensor, experts: int, width: int) -> torch.Tensor
     generator = torch.Generator().manual_seed(SEED)
     centroids = features[torch.randperm(len(features), generator=generator)[:experts]]
     parts = torch.full((len(features),), -1, device=features.device)
-    for _ in range(ITERATIONS):
+    stable = 0
+    while stable < STABLE:
         new = _assign(distance=torch.cdist(features, centroids), width=width)
-        if torch.equal(new, parts):
-            break
+        stable = stable + 1 if torch.equal(new, parts) else 0
         parts = new
         centroids = features.new_zeros(experts, features.shape[1]).index_add_(0, parts, features)
         centroids /= width
