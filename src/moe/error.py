@@ -42,13 +42,14 @@ def log_router_error(
     table.add_section()
     table.add_row("mean", *(f"{error:.1%}" for error in torch.tensor(errors).mean(dim=0)))
     table.add_section()
-    table.add_row(
-        "loss",
-        *(
-            f"{logit_error[k]:+.1%}" if k in logit_error else ""
-            for k in active_steps(config=config)
-        ),
-    )
+    for row, key, form in (("KL", "kl", "{:.3f}"), ("same top", "same", "{:.1%}")):
+        table.add_row(
+            row,
+            *(
+                form.format(logit_error[k][key]) if k in logit_error else ""
+                for k in active_steps(config=config)
+            ),
+        )
     Console().print(table)
     layer_metrics = [layer.metrics() for layer in layers]
     return {"tokens": tokens, "layers": layer_metrics, "logit_error": logit_error}
@@ -56,45 +57,48 @@ def log_router_error(
 
 def _logit_error(
     *, model: PreTrainedModel, layers: list["_LayerError"], config: MoeConfig
-) -> tuple[dict[str, int], dict[int, float]]:
-    """Return the tokens per task and per number of active experts how much the next token loss
-    grows over dense."""
+) -> tuple[dict[str, int], dict[int, dict[str, float]]]:
+    """Return the tokens per task and per number of active experts the mean KL divergence from
+    dense and the share of the same top token."""
     # The dense pass (None) also measures the layer errors.
     actives = [None, *active_steps(config=config, powers=LOSS_STEPS)]
-    losses = torch.zeros(len(actives))
+    divergence, same = [0.0] * len(actives), [0.0] * len(actives)
     tokens_per_task: dict[str, int] = {}
     samples = calibration_samples(config=config, held_out=True)
     # The progress bar goes to the terminal only, not into console.log.
     progress = Progress(console=Console(file=sys.__stderr__), transient=True)
-    total = len(actives) * sum(len(tokens) for _, tokens in samples)
-    bar = progress.add_task("router error", total=total)
-    with progress:
+    bar = progress.add_task("router error", total=sum(len(tokens) for _, tokens in samples))
+    with torch.inference_mode(), progress:
         for task, tokens in samples:
-            for index, active in enumerate(actives):
-                for layer in layers:
-                    layer.task, layer.route = task, active
-                losses[index] += _loss(model=model, tokens=tokens)
-                progress.update(bar, description=f"router error {task}", advance=len(tokens))
+            caches = [DynamicCache(config=model.config) for _ in actives]
+            for offset in range(0, len(tokens), FORWARD_TOKENS):
+                chunk = torch.tensor(
+                    [tokens[offset : offset + FORWARD_TOKENS]], device=model.device
+                )
+                for index, (active, cache) in enumerate(zip(actives, caches, strict=True)):
+                    for layer in layers:
+                        layer.task, layer.route = task, active
+                    logits = model(input_ids=chunk, past_key_values=cache).logits[0]
+                    if active is None:
+                        dense = logits
+                        continue
+                    # In parts, so the float logits fit in memory.
+                    for dense_part, part in zip(dense.split(512), logits.split(512), strict=True):
+                        dense_log, log = (
+                            dense_part.float().log_softmax(-1),
+                            part.float().log_softmax(-1),
+                        )
+                        divergence[index] += torch.nn.functional.kl_div(
+                            log, dense_log, reduction="sum", log_target=True
+                        ).item()
+                        same[index] += (dense_log.argmax(-1) == log.argmax(-1)).sum().item()
+                progress.update(bar, description=f"router error {task}", advance=chunk.shape[1])
             tokens_per_task[task] = tokens_per_task.get(task, 0) + len(tokens)
-    return tokens_per_task, dict(
-        zip(actives[1:], (losses[1:] / losses[0] - 1).tolist(), strict=True)
-    )
-
-
-@torch.inference_mode()
-def _loss(*, model: PreTrainedModel, tokens: list[int]) -> float:
-    """Return the summed next token loss of every token, given the ones before."""
-    cache = DynamicCache(config=model.config)
-    loss = 0.0
-    for offset in range(0, len(tokens) - 1, FORWARD_TOKENS):
-        end = min(offset + FORWARD_TOKENS, len(tokens) - 1)
-        logits = model(
-            input_ids=torch.tensor([tokens[offset:end]], device=model.device),
-            past_key_values=cache,
-        ).logits[0]
-        targets = torch.tensor(tokens[offset + 1 : end + 1], device=model.device)
-        loss += torch.nn.functional.cross_entropy(logits.float(), targets, reduction="sum").item()
-    return loss
+    count = sum(tokens_per_task.values())
+    return tokens_per_task, {
+        active: {"kl": kl / count, "same": top / count}
+        for active, kl, top in zip(actives[1:], divergence[1:], same[1:], strict=True)
+    }
 
 
 class _LayerError(MoeLayer):
@@ -134,7 +138,6 @@ class _LayerError(MoeLayer):
                 down_proj=down_proj,
                 activations=activations,
                 chosen=ranking[:, : self.route],
-                logits=logits,
             )
             return moe.to(output.dtype)[None]
         self._shared_contribution += scores[:, -1].sum().item()
@@ -147,7 +150,6 @@ class _LayerError(MoeLayer):
                 down_proj=down_proj,
                 activations=activations,
                 chosen=ranking[:, :active],
-                logits=logits,
             )
             errors[index] += (dense - moe).square().sum().item()
         self._norms[self.task] = self._norms.get(self.task, 0.0) + dense.square().sum().item()

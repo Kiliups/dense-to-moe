@@ -8,14 +8,11 @@ RANK = 64  # of the correction that makes up for the experts a token skips
 
 
 class Adapter(torch.nn.Module):
-    """A layer's learned router, shared expert gate and low rank correction of its shared + routed
-    experts' output."""
+    """A layer's learned router and low rank correction of its shared + routed experts' output."""
 
     def __init__(self, *, hidden: int, neurons: int, experts: int) -> None:
         super().__init__()
         self.router = torch.nn.Linear(hidden, experts, bias=False)
-        self.shared_gate = torch.nn.Linear(hidden, 1, bias=False)
-        torch.nn.init.zeros_(self.shared_gate.weight)  # starts at the shared expert's full output
         self.down = torch.nn.Linear(neurons, RANK, bias=False)
         self.up = torch.nn.Linear(RANK, hidden, bias=False)
         torch.nn.init.zeros_(self.up.weight)  # starts as the untuned MoE
@@ -60,25 +57,12 @@ class MoeLayer:
         down_proj: torch.nn.Module,
         activations: torch.Tensor,
         chosen: torch.Tensor,
-        logits: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Return per token the float output of the shared and its chosen routed experts, summed
-        for the perfect router or weighted by the adapter's router logits."""
+        unweighted as in MoEfication."""
         weights = torch.zeros(len(chosen), self._routed + 1, device=chosen.device)
-        if logits is None:
-            weights = weights.scatter(1, chosen, 1.0)
-            weights[:, -1] = 1.0
-        else:
-            # As Qwen3.8-Flash-Next: the routed experts weighted by their softmax probability,
-            # renormalized over the chosen ones, the shared expert by the sigmoid of its gate. The
-            # factors active_experts and 2 keep the untuned MoE at the summed output, they fold
-            # into the experts' down_proj.
-            probabilities = logits.softmax(dim=-1, dtype=torch.float)
-            top = probabilities.gather(1, chosen)
-            weights = weights.scatter(1, chosen, self._active * top / top.sum(dim=-1, keepdim=True))
-            soft = self._active * probabilities
-            weights[:, :-1] = weights[:, :-1].detach() + soft - soft.detach()
-            weights[:, -1:] = 2 * torch.sigmoid(self.adapter.shared_gate(self._inputs.float()))
+        weights = weights.scatter(1, chosen, 1.0)
+        weights[:, -1] = 1.0
         kept = activations * weights[:, self._experts].to(activations.dtype)
         output = down_proj.forward(kept).float()
         return output + self.adapter.correction(activations=kept) if self.adapter else output

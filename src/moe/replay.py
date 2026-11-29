@@ -2,7 +2,7 @@ import gc
 import math
 import random
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -63,23 +63,31 @@ def replay(*, config: MoeConfig) -> list[tuple[torch.Tensor, torch.Tensor]]:
     return [(layer.profiles(), layer.quantiles()) for layer in layers]
 
 
-def feed(*, model: PreTrainedModel, samples: list[tuple[str, list[int]]], description: str) -> None:
-    """Run the samples through the model."""
+def feed(
+    *,
+    model: PreTrainedModel,
+    samples: list[tuple[str, list[int]]],
+    description: str,
+    modes: Sequence[Callable[[], None]] = (lambda: None,),
+) -> None:
+    """Run the samples through the model, once per mode, each with its own cache."""
     # The progress bar goes to the terminal only, not into console.log.
     progress = Progress(console=Console(file=sys.__stderr__), transient=True)
     bar = progress.add_task(description, total=sum(len(tokens) for _, tokens in samples))
     # Not inference mode, whose tensors the tuning's hooks cannot train on.
     with torch.no_grad(), progress:
         for task, tokens in samples:
-            cache = DynamicCache(config=model.config)
+            caches = [DynamicCache(config=model.config) for _ in modes]
             for offset in range(0, len(tokens), FORWARD_TOKENS):
-                model(
-                    input_ids=torch.tensor(
-                        [tokens[offset : offset + FORWARD_TOKENS]], device=model.device
-                    ),
-                    past_key_values=cache,
-                    logits_to_keep=1,
-                )
+                for mode, cache in zip(modes, caches, strict=True):
+                    mode()
+                    model(
+                        input_ids=torch.tensor(
+                            [tokens[offset : offset + FORWARD_TOKENS]], device=model.device
+                        ),
+                        past_key_values=cache,
+                        logits_to_keep=1,
+                    )
             progress.update(bar, description=f"{description} {task}", advance=len(tokens))
 
 
