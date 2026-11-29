@@ -89,19 +89,25 @@ class _Layer:
         return torch.cat(self._profiles)
 
 
-def calibration_samples(*, config: MoeConfig) -> list[tuple[str, list[int]]]:
-    """Return the first samples of every task, cut to its share of config.calibration_tokens and
-    shuffled, so the tuning sees the tasks mixed."""
+def calibration_samples(
+    *, config: MoeConfig, held_out: bool = False
+) -> list[tuple[str, list[int]]]:
     samples = list(_samples(config=config))
     tasks = {task for task, _ in samples}
-    remaining = dict.fromkeys(tasks, config.calibration_tokens // len(tasks))
-    calibration = []
+    remaining = {
+        True: dict.fromkeys(tasks, config.error_tokens // len(tasks)),
+        False: dict.fromkeys(tasks, config.calibration_tokens // len(tasks)),
+    }
+    chosen = []
     for task, tokens in samples:
-        if tokens := tokens[: remaining[task]]:
-            calibration.append((task, tokens))
-            remaining[task] -= len(tokens)
-    random.Random(SEED).shuffle(calibration)  # noqa: S311
-    return calibration
+        # The held out samples come first, since some tasks have fewer tokens than their share.
+        held = remaining[True][task] > 0
+        if tokens := tokens[: remaining[held][task]]:
+            if held == held_out:
+                chosen.append((task, tokens))
+            remaining[held][task] -= len(tokens)
+    random.Random(SEED).shuffle(chosen)  # noqa: S311
+    return chosen
 
 
 def _samples(*, config: MoeConfig) -> Iterator[tuple[str, list[int]]]:

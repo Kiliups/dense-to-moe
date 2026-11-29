@@ -24,8 +24,8 @@ def active_steps(*, config: MoeConfig, powers: int = STEPS) -> list[int]:
 def log_router_error(
     *, assignments: list[torch.Tensor], config: MoeConfig, adapters: list[Adapter] | None = None
 ) -> dict[str, Any]:
-    """Log per layer the error of shared + routed experts chosen by a perfect router, or by the
-    tuned adapters."""
+    """Log per layer the error on the held out tokens of shared + routed experts chosen by a
+    perfect router, or by the tuned adapters."""
     model = load_model(config=config)
     layers = [
         _LayerError(mlp=layer.mlp, assignment=assignment, config=config, adapter=adapter)
@@ -63,7 +63,7 @@ def _logit_error(
     actives = [None, *active_steps(config=config, powers=LOSS_STEPS)]
     losses = torch.zeros(len(actives))
     tokens_per_task: dict[str, int] = {}
-    samples = calibration_samples(config=config)
+    samples = calibration_samples(config=config, held_out=True)
     # The progress bar goes to the terminal only, not into console.log.
     progress = Progress(console=Console(file=sys.__stderr__), transient=True)
     total = len(actives) * sum(len(tokens) for _, tokens in samples)

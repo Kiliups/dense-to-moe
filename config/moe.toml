@@ -7,7 +7,8 @@ experts = 144
 expert_width = 64
 active_experts = 8
 calibration_tokens = 1_000_000
-epochs = 4
+error_tokens = 256_000
+epochs = 8
 
 [samples]
 swe_rebench_v2 = 4

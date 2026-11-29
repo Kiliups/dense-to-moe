@@ -6,28 +6,37 @@ from torch.nn.functional import binary_cross_entropy_with_logits
 from moe.layer import Adapter, MoeLayer
 from moe.replay import FORWARD_TOKENS, calibration_samples, feed, load_model
 from shared import MoeConfig
+from utils.log import logger
 
-LEARNING_RATE = 1e-2  # optimistic start, it decays linearly to 0
+LEARNING_RATE = 1e-3  # per stage, it decays linearly to 0
 
 
 def tune(*, assignments: list[torch.Tensor], config: MoeConfig) -> list[Adapter]:
-    """Distill per layer the dense MLP into its experts during config.epochs passes of the dense
-    model over the calibration tokens: the router learns the perfect router's experts, the
-    correction what the learned router's experts miss of the dense output."""
+    """Distill per layer the dense MLP into its experts, each stage during config.epochs passes of
+    the dense model over the calibration tokens: first the router learns the perfect router's
+    experts, then the correction what the tuned router's experts miss of the dense output."""
     model = load_model(config=config)
     model.requires_grad_(requires_grad=False)
-    samples = calibration_samples(config=config) * config.epochs
-    steps = sum(math.ceil(len(tokens) / FORWARD_TOKENS) for _, tokens in samples)
+    samples = calibration_samples(config=config)
+    steps = config.epochs * sum(math.ceil(len(tokens) / FORWARD_TOKENS) for _, tokens in samples)
     layers = [
         _LayerTuner(mlp=layer.mlp, assignment=assignment, config=config, steps=steps)
         for layer, assignment in zip(model.model.layers, assignments, strict=True)
     ]
-    feed(model=model, samples=samples, description="tuning")
+    # Without a correction yet, the layer error is the router's alone.
+    for stage, error in (("router", "router error"), ("correction", "layer error")):
+        for layer in layers:
+            layer.start(router=stage == "router")
+        for epoch in range(1, config.epochs + 1):
+            feed(model=model, samples=samples, description=f"tuning the {stage}")
+            mean = sum(layer.epoch_error() for layer in layers) / len(layers)
+            logger.info(f"{stage} epoch {epoch}/{config.epochs}: {error} {mean:.1%}")
     return [layer.tuned for layer in layers]
 
 
 class _LayerTuner(MoeLayer):
-    """Takes one optimizer step per forward pass, on the layer's dense input and output."""
+    """Takes one optimizer step per forward pass, on the layer's dense input and output, and sums
+    the layer error over the epoch."""
 
     def __init__(
         self, *, mlp: torch.nn.Module, assignment: torch.Tensor, config: MoeConfig, steps: int
@@ -38,11 +47,25 @@ class _LayerTuner(MoeLayer):
             hidden=down_proj.out_features, neurons=down_proj.in_features, experts=config.experts
         ).to(down_proj.weight.device)
         self.adapter = self.tuned
-        self._optimizer = torch.optim.AdamW(self.tuned.parameters(), lr=LEARNING_RATE)
-        self._schedule = torch.optim.lr_scheduler.LinearLR(
-            self._optimizer, start_factor=1.0, end_factor=0.0, total_iters=steps
-        )
+        self._steps = steps
+        self._error = self._norm = torch.zeros((), device=down_proj.weight.device)
         down_proj.register_forward_hook(self._train)
+
+    def start(self, *, router: bool) -> None:
+        """Train from now on the router, or the correction with the router frozen."""
+        self._router = router
+        tuned = self.tuned
+        parameters = tuned.router.parameters() if router else [tuned.down.weight, tuned.up.weight]
+        self._optimizer = torch.optim.AdamW(parameters, lr=LEARNING_RATE)
+        self._schedule = torch.optim.lr_scheduler.LinearLR(
+            self._optimizer, start_factor=1.0, end_factor=0.0, total_iters=self._steps
+        )
+
+    def epoch_error(self) -> float:
+        """Return the relative layer error since the last call, like the router error table."""
+        error = (self._error / self._norm).sqrt().item()
+        self._error = self._norm = torch.zeros_like(self._error)
+        return error
 
     def _train(  # noqa: PLR0917
         self, down_proj: torch.nn.Module, inputs: tuple[torch.Tensor], output: torch.Tensor
@@ -55,8 +78,13 @@ class _LayerTuner(MoeLayer):
             targets = torch.zeros_like(logits).scatter_(1, perfect, 1.0)
             chosen = logits.topk(self._active).indices
             moe = self.moe(down_proj=down_proj, activations=activations, chosen=chosen)
-            error = (dense - moe).square().sum() / dense.square().sum()
-            (error + binary_cross_entropy_with_logits(logits, targets)).backward()
+            error, norm = (dense - moe).square().sum(), dense.square().sum()
+            loss = (
+                binary_cross_entropy_with_logits(logits, targets) if self._router else error / norm
+            )
+            loss.backward()
+        self._error = self._error + error.detach()
+        self._norm = self._norm + norm
         self._optimizer.step()
         self._optimizer.zero_grad()
         self._schedule.step()
