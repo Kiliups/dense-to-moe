@@ -1,4 +1,5 @@
 import math
+from typing import cast
 
 import torch
 
@@ -44,6 +45,11 @@ class _LayerTuner(MoeLayer):
         self.tuned = Adapter(
             hidden=down_proj.out_features, neurons=down_proj.in_features, experts=config.experts
         ).to(down_proj.weight.device)
+        gate = cast("torch.nn.Linear", mlp.gate_proj).weight.float()
+        routed = self._experts < config.experts
+        with torch.no_grad():
+            router = self.tuned.router.weight.zero_()
+            router.index_add_(0, self._experts[routed], gate[routed]).div_(config.expert_width)
         self.adapter = self.tuned
         self._steps = steps
         self._error = self._norm = torch.zeros((), device=down_proj.weight.device)

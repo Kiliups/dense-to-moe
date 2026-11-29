@@ -2,6 +2,7 @@ import gc
 import random
 import sys
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any, cast
 
 import torch
@@ -117,9 +118,15 @@ def calibration_samples(
     return chosen
 
 
+def calibration_log(*, config: MoeConfig) -> Path | None:
+    """Return the latest calibration's inspect log dir, of any GPU's runs."""
+    runs = config.log.parents[1].glob("*/*/inspect")
+    return max(runs, key=lambda inspect: inspect.parent.name, default=None)
+
+
 def _samples(*, config: MoeConfig) -> Iterator[tuple[str, list[int]]]:
     """Yield the tokens of every sample's last model call, which holds the whole conversation."""
-    for log in list_eval_logs(str(max(config.log.parent.glob("*/inspect")))):
+    for log in list_eval_logs(str(calibration_log(config=config))):
         for sample in read_eval_log_samples(log, all_samples_required=False):
             calls = [
                 event.call

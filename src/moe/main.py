@@ -8,7 +8,7 @@ from transformers import AutoConfig, AutoModelForCausalLM
 from moe.calibration import Calibration
 from moe.cluster import cluster
 from moe.error import log_router_error
-from moe.replay import replay
+from moe.replay import calibration_log, replay
 from moe.report import save_adapters, save_experts, save_metrics
 from moe.tune import tune
 from shared import MoeConfig, load_config
@@ -18,9 +18,11 @@ from utils.log import logger
 def main() -> None:
     config = load_config(config=MoeConfig)
     _log_active_parameters(config=config)
-    # --resume replays the latest calibration in the log dir, if there is one.
-    if "--resume" not in sys.argv or not any(config.log.parent.glob("*/inspect")):
+    # --resume replays the latest calibration of any GPU.
+    if "--resume" not in sys.argv:
         Calibration(config=config).execute()
+    elif not calibration_log(config=config):
+        sys.exit("--resume found no calibration")
     logger.info("replay")
     profiles = replay(config=config)
     logger.info("clustering")

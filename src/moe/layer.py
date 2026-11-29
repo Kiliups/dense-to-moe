@@ -64,19 +64,21 @@ class MoeLayer:
     ) -> torch.Tensor:
         """Return per token the float output of the shared and its chosen routed experts, summed
         for the perfect router or weighted by the adapter's router logits."""
+        weights = torch.zeros(len(chosen), self._routed + 1, device=chosen.device)
         if logits is None:
-            routed, shared = torch.ones(chosen.shape, device=chosen.device), 1.0
+            weights = weights.scatter(1, chosen, 1.0)
+            weights[:, -1] = 1.0
         else:
             # As Qwen3.8-Flash-Next: the routed experts weighted by their softmax probability,
             # renormalized over the chosen ones, the shared expert by the sigmoid of its gate. The
             # factors active_experts and 2 keep the untuned MoE at the summed output, they fold
             # into the experts' down_proj.
-            top = logits.softmax(dim=-1, dtype=torch.float).gather(1, chosen)
-            routed = self._active * top / top.sum(dim=-1, keepdim=True)
-            shared = 2 * torch.sigmoid(self.adapter.shared_gate(self._inputs.float()))
-        weights = torch.zeros(len(chosen), self._routed + 1, device=chosen.device)
-        weights = weights.scatter(1, chosen, routed)
-        weights[:, -1:] = shared
+            probabilities = logits.softmax(dim=-1, dtype=torch.float)
+            top = probabilities.gather(1, chosen)
+            weights = weights.scatter(1, chosen, self._active * top / top.sum(dim=-1, keepdim=True))
+            soft = self._active * probabilities
+            weights[:, :-1] = weights[:, :-1].detach() + soft - soft.detach()
+            weights[:, -1:] = 2 * torch.sigmoid(self.adapter.shared_gate(self._inputs.float()))
         kept = activations * weights[:, self._experts].to(activations.dtype)
         output = down_proj.forward(kept).float()
         return output + self.adapter.correction(activations=kept) if self.adapter else output
