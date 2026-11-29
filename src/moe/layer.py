@@ -1,10 +1,26 @@
-from typing import cast
+from typing import cast, override
 
 import torch
 
 from shared import MoeConfig
 
 RANK = 64  # of the correction that makes up for the experts a token skips
+ROUTER_HIDDEN = 512  # of the router's SiLU layer, which matches the MLP's gate activation
+
+
+class Router(torch.nn.Module):
+    """A linear router plus a SiLU layer, which starts at 0 and so at the linear router."""
+
+    def __init__(self, *, hidden: int, experts: int) -> None:
+        super().__init__()
+        self.linear = torch.nn.Linear(hidden, experts, bias=False)
+        self.up = torch.nn.Linear(hidden, ROUTER_HIDDEN, bias=False)
+        self.down = torch.nn.Linear(ROUTER_HIDDEN, experts, bias=False)
+        torch.nn.init.zeros_(self.down.weight)
+
+    @override
+    def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+        return self.linear(inputs) + self.down(torch.nn.functional.silu(self.up(inputs)))
 
 
 class Adapter(torch.nn.Module):
@@ -12,7 +28,7 @@ class Adapter(torch.nn.Module):
 
     def __init__(self, *, hidden: int, neurons: int, experts: int) -> None:
         super().__init__()
-        self.router = torch.nn.Linear(hidden, experts, bias=False)
+        self.router = Router(hidden=hidden, experts=experts)
         self.down = torch.nn.Linear(neurons, RANK, bias=False)
         self.up = torch.nn.Linear(RANK, hidden, bias=False)
         torch.nn.init.zeros_(self.up.weight)  # starts as the untuned MoE

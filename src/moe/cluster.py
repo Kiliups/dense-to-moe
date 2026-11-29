@@ -3,7 +3,7 @@ import torch
 from shared import MoeConfig
 from utils import SEED
 
-STABLE = 5
+STABLE = 4
 
 
 def cluster(*, profiles: torch.Tensor, quantiles: torch.Tensor, config: MoeConfig) -> torch.Tensor:

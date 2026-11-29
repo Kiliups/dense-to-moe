@@ -61,7 +61,7 @@ class _LayerTuner(MoeLayer):
         gate = cast("torch.nn.Linear", mlp.gate_proj).weight.float()
         routed = self._experts < config.experts
         with torch.no_grad():
-            router = self.tuned.router.weight.zero_()
+            router = self.tuned.router.linear.weight.zero_()
             router.index_add_(0, self._experts[routed], gate[routed]).div_(config.expert_width)
         self.adapter = self.tuned
         self._steps = steps
