@@ -35,11 +35,18 @@ def load_model(*, config: MoeConfig) -> PreTrainedModel:
     quantization["ignore"] = [
         name.replace("model.language_model.", "model.") for name in quantization["ignore"]
     ]
+    # Evenly, since "auto" balances the compressed sizes, not the dequantized ones.
+    gpus, layers = torch.cuda.device_count(), model_config.get_text_config().num_hidden_layers
+    device_map = {
+        "model.embed_tokens": 0,
+        **{f"model.layers.{layer}": layer * gpus // layers for layer in range(layers)},
+        **dict.fromkeys(("model.norm", "model.rotary_emb", "lm_head"), gpus - 1),
+    }
     return AutoModelForCausalLM.from_pretrained(
         config.model,
         config=model_config,
         dtype=torch.bfloat16,
-        device_map="auto",
+        device_map=device_map,
         quantization_config=CompressedTensorsConfig(dequantize=True),
     )
 
