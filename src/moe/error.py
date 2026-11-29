@@ -126,12 +126,15 @@ class _LayerError(MoeLayer):
         activations = inputs[0][0]
         dense = output[0].float()
         scores = self.scores(activations=activations)
+        logits = self.adapter.router(self._inputs.float()) if self.adapter else None
         # The perfect router picks the experts that contribute the most to this token.
-        logits = self.adapter.router(self._inputs.float()) if self.adapter else scores[:, :-1]
-        ranking = logits.argsort(dim=1, descending=True)
+        ranking = (scores[:, :-1] if logits is None else logits).argsort(dim=1, descending=True)
         if self.route:
             moe = self.moe(
-                down_proj=down_proj, activations=activations, chosen=ranking[:, : self.route]
+                down_proj=down_proj,
+                activations=activations,
+                chosen=ranking[:, : self.route],
+                logits=logits,
             )
             return moe.to(output.dtype)[None]
         self._shared_contribution += scores[:, -1].sum().item()
@@ -140,7 +143,12 @@ class _LayerError(MoeLayer):
         self._usage += chosen.bincount(minlength=len(self._usage)).cpu()
         errors = self._errors.setdefault(self.task, torch.zeros(len(self._steps)))
         for index, active in enumerate(self._steps):
-            moe = self.moe(down_proj=down_proj, activations=activations, chosen=ranking[:, :active])
+            moe = self.moe(
+                down_proj=down_proj,
+                activations=activations,
+                chosen=ranking[:, :active],
+                logits=logits,
+            )
             errors[index] += (dense - moe).square().sum().item()
         self._norms[self.task] = self._norms.get(self.task, 0.0) + dense.square().sum().item()
         return None
