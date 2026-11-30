@@ -1,4 +1,5 @@
 import logging
+import re
 import sys
 from functools import cache
 from pathlib import Path
@@ -16,13 +17,18 @@ logger.setLevel(logging.INFO)
 logger.propagate = False
 
 
+_TERMINAL_ONLY = re.compile(r"^.*\r|\x1b\[[0-9;]*[A-Za-z]| +$", re.MULTILINE)
+
+
 class _Tee:
     def __init__(self, *, stream: TextIO, file: TextIO) -> None:
         self._stream = stream
         self._file = file
+        self._line = ""  # unfinished, so a carriage return can still overwrite it
 
     def write(self, text: str) -> int:  # noqa: PLR0917
-        self._file.write(text)
+        done, newline, self._line = (self._line + text).rpartition("\n")
+        self._file.write(_TERMINAL_ONLY.sub("", done + newline))
         self._file.flush()
         return self._stream.write(text)
 
