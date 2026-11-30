@@ -1,8 +1,6 @@
 import sys
 
 from accelerate import init_empty_weights
-from rich.console import Console
-from rich.progress import track
 from transformers import AutoConfig, AutoModelForCausalLM
 
 from moe.calibration import Calibration
@@ -27,14 +25,7 @@ def main() -> None:
     logger.info("replay")
     profiles = replay(config=config)
     logger.info("clustering")
-    # The progress bar goes to the terminal only, not into console.log.
-    layers = track(
-        profiles, description="clustering", console=Console(file=sys.__stderr__), transient=True
-    )
-    assignments = [
-        cluster(profiles=profiles, quantiles=quantiles, config=config)
-        for profiles, quantiles in layers
-    ]
+    assignments = cluster(layers=profiles, config=config)
     save_experts(assignments=assignments, config=config)
     logger.info("router error")
     router_error = log_router_error(assignments=assignments, config=config)

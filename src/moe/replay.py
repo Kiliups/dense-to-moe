@@ -24,10 +24,10 @@ from utils import SEED
 
 # Tokens per forward pass through the cache, so a long call's activations fit in memory.
 FORWARD_TOKENS = 4096
-# Tokens per activation profile, short like ExpertWeaver's samples. Each forward pass is split
-# into them, so no profile spans two samples.
-PROFILE_TOKENS = 1024
 SHARED_QUANTILE = 0.75  # of a neuron's contributions per token, the highest are shared
+# Random ±1 sums of a neuron's contributions per token, whose dot products estimate those of the
+# contributions themselves, which would not fit in memory.
+SKETCH = 1024
 
 
 def load_model(*, config: MoeConfig) -> PreTrainedModel:
@@ -55,7 +55,7 @@ def load_model(*, config: MoeConfig) -> PreTrainedModel:
 
 
 def replay(*, config: MoeConfig) -> list[tuple[torch.Tensor, torch.Tensor]]:
-    """Return per layer the profiles x neurons matrix of mean gate activations and each neuron's
+    """Return per layer the SKETCH x neurons sketch of the contributions and each neuron's
     SHARED_QUANTILE of its contributions, averaged over the forward passes."""
     model = load_model(config=config)
     layers = [_Layer(mlp=layer.mlp) for layer in model.model.layers]
@@ -92,15 +92,17 @@ def feed(
 
 
 class _Layer:
-    """Collects each neuron's mean gate activation Swish(x W_gate) per PROFILE_TOKENS tokens and
-    its contribution quantile."""
+    """Collects a SKETCH of each neuron's contributions |a|·‖w‖ per token and its contribution
+    quantile."""
 
     def __init__(self, *, mlp: torch.nn.Module) -> None:
-        self._profiles: list[torch.Tensor] = []
-        cast("torch.nn.Module", mlp.act_fn).register_forward_hook(self._collect)
         down_proj = cast("torch.nn.Linear", mlp.down_proj)
         self._weight_norms = down_proj.weight.float().norm(dim=0)
         self._quantiles = torch.zeros_like(self._weight_norms)
+        self._sums = torch.zeros_like(self._weight_norms)
+        self._sketch = self._weight_norms.new_zeros(SKETCH, len(self._weight_norms))
+        self._signs = self._weight_norms.new_zeros(SKETCH)
+        self._generator = torch.Generator(self._weight_norms.device).manual_seed(SEED)
         self._tokens = 0
         down_proj.register_forward_pre_hook(self._contribute)
 
@@ -108,19 +110,25 @@ class _Layer:
         contributions = inputs[0][0].float().abs() * self._weight_norms
         rank = math.ceil(SHARED_QUANTILE * len(contributions))
         self._quantiles += contributions.kthvalue(rank, dim=0).values * len(contributions)
+        self._sums += contributions.sum(dim=0)
         self._tokens += len(contributions)
+        bits = torch.randint(
+            2,
+            (SKETCH, len(contributions)),
+            generator=self._generator,
+            device=contributions.device,
+            dtype=torch.bfloat16,
+        )
+        signs = bits * 2 - 1
+        self._sketch += torch.mm(signs, contributions.bfloat16(), out_dtype=torch.float32)
+        self._signs += signs.sum(dim=1, dtype=torch.float32)
 
     def quantiles(self) -> torch.Tensor:
         return (self._quantiles / self._tokens).cpu()
 
-    def _collect(self, _: torch.nn.Module, __: tuple[torch.Tensor], gates: torch.Tensor) -> None:  # noqa: PLR0917
-        chunks = gates[0].split(PROFILE_TOKENS)
-        self._profiles.append(
-            torch.stack([chunk.mean(dim=0, dtype=torch.float32) for chunk in chunks]).cpu()
-        )
-
     def profiles(self) -> torch.Tensor:
-        return torch.cat(self._profiles)
+        # Minus each neuron's mean, so k-means groups neurons by their tokens, not their size.
+        return (self._sketch - self._signs[:, None] * (self._sums / self._tokens)).cpu()
 
 
 def calibration_samples(
