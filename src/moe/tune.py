@@ -4,11 +4,13 @@ from typing import cast
 import torch
 
 from moe.layer import Adapter, MoeLayer
-from moe.replay import FORWARD_TOKENS, calibration_samples, feed, load_model
+from moe.replay import calibration_samples, feed, load_model
 from shared import MoeConfig
 from utils.log import logger
 
 LEARNING_RATE = 1e-4  # per stage, it decays linearly to 0
+# Tokens per optimizer step, a divisor of FORWARD_TOKENS, so the steps of a sample add up.
+BATCH_TOKENS = 512
 
 
 def tune(*, assignments: list[torch.Tensor], config: MoeConfig) -> list[Adapter]:
@@ -19,7 +21,7 @@ def tune(*, assignments: list[torch.Tensor], config: MoeConfig) -> list[Adapter]
     model = load_model(config=config)
     model.requires_grad_(requires_grad=False)
     samples = calibration_samples(config=config)
-    steps = config.epochs * sum(math.ceil(len(tokens) / FORWARD_TOKENS) for _, tokens in samples)
+    steps = config.epochs * sum(math.ceil(len(tokens) / BATCH_TOKENS) for _, tokens in samples)
     layers = [
         _LayerTuner(layer=layer, assignment=assignment, config=config, steps=steps)
         for layer, assignment in zip(model.model.layers, assignments, strict=True)
@@ -35,8 +37,8 @@ def tune(*, assignments: list[torch.Tensor], config: MoeConfig) -> list[Adapter]
 
 
 class _LayerTuner(MoeLayer):
-    """Takes one optimizer step per forward pass, passes its MoE output on to the next layers and
-    sums the layer error over the epoch."""
+    """Takes an optimizer step per BATCH_TOKENS shuffled tokens of every forward pass, passes its
+    MoE output on to the next layers and sums the layer error over the epoch."""
 
     def __init__(
         self, *, layer: torch.nn.Module, assignment: torch.Tensor, config: MoeConfig, steps: int
@@ -50,7 +52,7 @@ class _LayerTuner(MoeLayer):
         gate = cast("torch.nn.Linear", mlp.gate_proj).weight.float()
         routed = self._experts < config.experts
         with torch.no_grad():
-            router = self.tuned.router.linear.weight.zero_()
+            router = self.tuned.router.weight.zero_()
             router.index_add_(0, self._experts[routed], gate[routed]).div_(config.expert_width)
         self.adapter = self.tuned
         self._steps = steps
@@ -87,19 +89,25 @@ class _LayerTuner(MoeLayer):
             if self._router
             else output[0].float()
         )
-        with torch.enable_grad():
-            logits = self.tuned.router(self._inputs.float())
-            chosen = logits.topk(self._active).indices
-            moe = self.moe(down_proj=down_proj, activations=activations, chosen=chosen)
-            error, norm = (reference - moe).square().sum(), reference.square().sum()
-            # As MoEfication, the router learns each expert's score relative to the token's top. The
-            # chunk's top is an outlier token's, which leaves the other tokens' targets near 0.
-            targets = scores / scores.max(dim=1, keepdim=True).values
-            bce = torch.nn.functional.binary_cross_entropy_with_logits
-            (bce(logits, targets) if self._router else error / norm).backward()
-        self._error = self._error + error.detach()
-        self._norm = self._norm + norm
-        self._optimizer.step()
-        self._optimizer.zero_grad()
-        self._schedule.step()
-        return moe.detach().to(output.dtype)[None]
+        passed = torch.empty_like(reference)
+        # Several steps per forward pass, on shuffled batches, since its tokens follow each other.
+        for batch in torch.randperm(len(reference), device=reference.device).split(BATCH_TOKENS):
+            expected = reference[batch]
+            with torch.enable_grad():
+                logits = self.tuned.router(self._inputs[batch].float())
+                chosen = logits.topk(self._active).indices
+                moe = self.moe(down_proj=down_proj, activations=activations[batch], chosen=chosen)
+                error, norm = (expected - moe).square().sum(), expected.square().sum()
+                # As MoEfication, the router learns each expert's score relative to the token's
+                # top. The chunk's top is an outlier token's, which leaves the other tokens' targets
+                # near 0.
+                targets = scores[batch] / scores[batch].max(dim=1, keepdim=True).values
+                bce = torch.nn.functional.binary_cross_entropy_with_logits
+                (bce(logits, targets) if self._router else error / norm).backward()
+            self._error = self._error + error.detach()
+            self._norm = self._norm + norm
+            passed[batch] = moe.detach()
+            self._optimizer.step()
+            self._optimizer.zero_grad()
+            self._schedule.step()
+        return passed.to(output.dtype)[None]

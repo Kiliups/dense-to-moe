@@ -6,7 +6,6 @@ from transformers import AutoConfig, AutoModelForCausalLM
 from moe.calibration import Calibration
 from moe.cluster import cluster
 from moe.error import log_router_error
-from moe.layer import ROUTER_HIDDEN
 from moe.replay import calibration_log, replay
 from moe.report import save_adapters, save_experts, save_metrics
 from moe.tune import tune
@@ -46,7 +45,7 @@ def _log_active_parameters(*, config: MoeConfig) -> None:
     hidden, neurons = mlp.down_proj.out_features, mlp.down_proj.in_features
     per_neuron = sum(parameter.numel() for parameter in mlp.parameters()) // neurons
     inactive = config.expert_width * (config.experts - config.active_experts)
-    router = (hidden + ROUTER_HIDDEN) * config.experts + hidden * ROUTER_HIDDEN
+    router = hidden * config.experts
     active = total - len(layers) * (inactive * per_neuron - router)
     logger.info(
         f"active parameters: {active / 1e9:.2f}B of {total / 1e9:.2f}B ({active / total:.0%})"
