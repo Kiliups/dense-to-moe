@@ -4,7 +4,7 @@ import torch
 
 from shared import MoeConfig
 
-RANK = 64  # of the correction that makes up for the experts a token skips
+RANK = 256  # of the correction that makes up for the experts a token skips
 
 
 class Adapter(torch.nn.Module):
@@ -16,9 +16,10 @@ class Adapter(torch.nn.Module):
         self.down = torch.nn.Linear(neurons, RANK, bias=False)
         self.up = torch.nn.Linear(RANK, hidden, bias=False)
         torch.nn.init.zeros_(self.up.weight)  # starts as the untuned MoE
+        self.scale = torch.nn.Parameter(torch.ones(()))  # of the correction, learned per layer
 
     def correction(self, *, activations: torch.Tensor) -> torch.Tensor:
-        return self.up(self.down(activations.float()))
+        return self.scale * self.up(self.down(activations.float()))
 
 
 class MoeLayer:
