@@ -7,7 +7,7 @@ from moe.calibration import Calibration
 from moe.cluster import cluster
 from moe.error import log_router_error
 from moe.replay import calibration_log, replay
-from moe.report import save_adapters, save_experts, save_metrics
+from moe.report import load_experts, save_adapters, save_experts, save_metrics
 from moe.tune import tune
 from shared import MoeConfig, load_config
 from utils.log import logger
@@ -16,15 +16,20 @@ from utils.log import logger
 def main() -> None:
     config = load_config(config=MoeConfig)
     _log_active_parameters(config=config)
-    # --resume replays the latest calibration of any GPU.
-    if "--resume" not in sys.argv:
+    # --resume replays the latest calibration of any GPU, --resume-experts also takes the latest
+    # experts of any GPU instead of the replay and the clustering.
+    experts = "--resume-experts" in sys.argv
+    if "--resume" not in sys.argv and not experts:
         Calibration(config=config).execute()
     elif not calibration_log(config=config):
         sys.exit("--resume found no calibration")
-    logger.info("replay")
-    profiles = replay(config=config)
-    logger.info("clustering")
-    assignments = cluster(layers=profiles, config=config)
+    if experts:
+        assignments = load_experts(config=config)
+    else:
+        logger.info("replay")
+        profiles = replay(config=config)
+        logger.info("clustering")
+        assignments = cluster(layers=profiles, config=config)
     save_experts(assignments=assignments, config=config)
     logger.info("router error")
     router_error = log_router_error(assignments=assignments, config=config)

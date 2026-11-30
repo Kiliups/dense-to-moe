@@ -1,5 +1,6 @@
 import json
 import os
+import sys
 from dataclasses import asdict
 from typing import Any
 
@@ -8,11 +9,21 @@ import torch
 from moe.error import active_steps
 from moe.layer import Adapter
 from shared import MoeConfig
+from utils.log import logger
 
 
 def save_experts(*, assignments: list[torch.Tensor], config: MoeConfig) -> None:
     """Save the expert of every neuron per layer, -1 for shared."""
     torch.save(torch.stack(assignments).short(), config.log / "experts.pt")
+
+
+def load_experts(*, config: MoeConfig) -> list[torch.Tensor]:
+    """Load the experts of the latest run of any GPU that saved them."""
+    runs = config.log.parents[1].glob("*/*/experts.pt")
+    if not (path := max(runs, key=lambda path: path.parent.name, default=None)):
+        sys.exit("--resume-experts found no experts")
+    logger.info(f"experts: {path}")
+    return list(torch.load(path).long())
 
 
 def save_adapters(*, adapters: list[Adapter], config: MoeConfig) -> None:
