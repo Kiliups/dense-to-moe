@@ -1,6 +1,6 @@
 import torch
 
-from moe.shared import Adapter, Router
+from moe.shared import Adapter, route
 from shared import MoeConfig
 
 
@@ -30,10 +30,9 @@ def merge(
 
 
 class Routing:
-    """Keeps of a merged MLP's activations only the shared and the chosen experts', unweighted as
-    in the MoE, with the router fixed."""
+    """Apply the fixed router to a merged MLP, leaving the shared activations unchanged."""
 
-    def __init__(self, *, mlp: torch.nn.Module, router: Router, config: MoeConfig) -> None:
+    def __init__(self, *, mlp: torch.nn.Module, router: torch.nn.Linear, config: MoeConfig) -> None:
         self._router = router
         self._experts = config.experts
         self._width = config.expert_width
@@ -49,10 +48,9 @@ class Routing:
         self, _: torch.nn.Module, inputs: tuple[torch.Tensor]
     ) -> tuple[torch.Tensor]:
         with torch.no_grad():
-            chosen = self._router(self._inputs.float()).topk(self._active).indices
-            kept = torch.zeros(*chosen.shape[:-1], self._experts, device=chosen.device)
-            kept = kept.scatter(-1, chosen, 1.0).to(inputs[0].dtype)
+            _, weights = route(scores=self._router(self._inputs.float()), active=self._active)
+            weights = weights.to(inputs[0].dtype)
         width = self._experts * self._width
         routed, shared = inputs[0][..., :width], inputs[0][..., width:]
-        routed = routed.unflatten(-1, (self._experts, self._width)) * kept[..., None]
+        routed = routed.unflatten(-1, (self._experts, self._width)) * weights[..., None]
         return (torch.cat([routed.flatten(-2), shared], dim=-1),)

@@ -24,14 +24,12 @@ from src.prior import gptq
 from src.quantization import GumbelQuantizerInt
 from torch.utils.data import DataLoader
 
+from moe.quant import GROUP_SIZE
 from moe.quant.layer import Routing, merge
 from moe.quant.rco import SEARCH_LENGTH, search
 from moe.shared import Adapter, calibration_samples
 from shared import MoeConfig
 from utils.log import logger
-
-# Groups that divide expert_width, so that no group spans two experts.
-GROUP_SIZE = 64
 
 
 def quantize(
@@ -40,8 +38,7 @@ def quantize(
     """Quantize the MoE's experts, attention and linear attention with GSQ at every width of
     quant_bits, layer by layer on the MoE's routed outputs, into data/gsq/<width>. With several
     widths, RCO picks one per group of tensors. data/gsq then holds every tensor at its width, in
-    the order of merge, and bits.json the widths, which with experts.pt and adapters.pt hold the
-    quantized MoE."""
+    the order of merge, and bits.json the widths for export."""
     if config.expert_width % GROUP_SIZE:
         sys.exit(f"expert_width must be a multiple of the quantization's {GROUP_SIZE}")
     directory = config.data / "gsq"

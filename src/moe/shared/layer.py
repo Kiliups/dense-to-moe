@@ -8,12 +8,22 @@ RANK = 512  # of the correction that makes up for the experts a token skips
 SHARED_RANK = 128  # shared by the gate and up projections
 
 
+def route(
+    *, scores: torch.Tensor, active: int, weighted: bool = True
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return the chosen experts and per-expert weights. The learned router uses Qwen's
+    normalized top-k, with k folded into down_proj at export. The perfect router sums experts."""
+    values, chosen = scores.topk(active)
+    weights = values.softmax(-1) * active if weighted else torch.ones_like(values)
+    return chosen, torch.zeros_like(scores).scatter_(-1, chosen, weights)
+
+
 class Adapter(torch.nn.Module):
     """A layer's learned router and mergeable low-rank corrections for down_proj and shared MLP."""
 
     def __init__(self, *, hidden: int, neurons: int, experts: int, shared: int = 0) -> None:
         super().__init__()
-        self.router = torch.nn.Linear(hidden, experts)
+        self.router = torch.nn.Linear(hidden, experts, bias=False)
         self.down = torch.nn.Linear(neurons, RANK, bias=False)
         self.up = torch.nn.Linear(RANK, hidden, bias=False)
         torch.nn.init.zeros_(self.up.weight)  # starts as the untuned MoE
@@ -109,15 +119,11 @@ class MoeLayer:
         *,
         down_proj: torch.nn.Module,
         activations: torch.Tensor,
-        chosen: torch.Tensor,
+        weights: torch.Tensor,
         batch: torch.Tensor | slice = slice(None),
     ) -> torch.Tensor:
-        """Return per token the float output of the shared and its chosen routed experts, summed
-        unweighted as in MoEfication."""
-        chosen = chosen[batch]
-        weights = torch.zeros(len(chosen), self._routed + 1, device=chosen.device)
-        weights = weights.scatter(1, chosen, 1.0)
-        weights[:, -1] = 1.0
+        """Combine the weighted routed experts and the always-on shared expert."""
+        weights = torch.nn.functional.pad(weights[batch], (0, 1), value=1.0)
         kept = activations[batch] * weights[:, self._experts].to(activations.dtype)
         delta = self.adapter.shared_correction(inputs=self._inputs[batch]) if self.adapter else None
         if delta is not None:

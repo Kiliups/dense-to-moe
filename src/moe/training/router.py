@@ -3,7 +3,7 @@ from typing import cast
 
 import torch
 
-from moe.shared import Adapter, MoeLayer
+from moe.shared import Adapter, MoeLayer, route
 from shared import MoeConfig
 
 LEARNING_RATE = 3e-4
@@ -35,7 +35,6 @@ class RouterTrainer(MoeLayer):
             router.weight.zero_()
             router.weight.index_add_(0, self._experts[routed], gate[routed])
             router.weight.div_(config.expert_width)
-            router.bias.zero_()
         self._optimizer = torch.optim.AdamW(
             router.requires_grad_().parameters(), lr=LEARNING_RATE, weight_decay=0.0
         )
@@ -61,8 +60,8 @@ class RouterTrainer(MoeLayer):
     ) -> torch.Tensor | None:
         activations = inputs[0][0]
         scores = self.scores(activations=activations)[:, :-1]
-        perfect = scores.topk(self._active).indices
-        chosen = torch.empty_like(perfect)
+        _, perfect = route(scores=scores, active=self._active, weighted=False)
+        weights = torch.empty_like(scores)
         # Learn every expert's contribution relative to the token's top expert.
         relative = scores / scores.amax(dim=1, keepdim=True).clamp_min(1e-8)
         # Several steps per forward pass, on shuffled batches, since its tokens follow each other.
@@ -70,13 +69,13 @@ class RouterTrainer(MoeLayer):
             with torch.enable_grad():
                 logits = self.tuned.router(self._inputs[batch].float())
                 torch.nn.functional.mse_loss(logits, relative[batch]).backward()
-            chosen[batch] = logits.detach().topk(self._active).indices
+            _, weights[batch] = route(scores=logits.detach(), active=self._active)
             self._optimizer.step()
             self._optimizer.zero_grad()
             self._schedule.step()
         self._clear_stashed()
-        reference = self.moe(down_proj=down_proj, activations=activations, chosen=perfect)
-        moe = self.moe(down_proj=down_proj, activations=activations, chosen=chosen)
+        reference = self.moe(down_proj=down_proj, activations=activations, weights=perfect)
+        moe = self.moe(down_proj=down_proj, activations=activations, weights=weights)
         self._error = self._error + (reference - moe).square().sum()
         self._norm = self._norm + reference.square().sum()
         return moe.to(output.dtype)[None] if self.moe_input else None

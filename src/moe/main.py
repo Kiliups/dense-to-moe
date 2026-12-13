@@ -6,7 +6,9 @@ from transformers import AutoConfig, AutoModelForCausalLM
 from moe.calibration import Calibration
 from moe.cluster import cluster
 from moe.error import log_router_error
-from moe.quant import quantize
+from moe.export import export
+from moe.mtp import tune_mtp
+from moe.quant.quantize import quantize
 from moe.replay import replay
 from moe.report import load_experts, save_adapters, save_experts, save_metrics
 from moe.shared import calibration_log
@@ -52,8 +54,12 @@ def main() -> None:
         config=config,
     )
     if config.quant_epochs > 0:
+        logger.info("tuning MTP")
+        mtp = tune_mtp(assignments=assignments, adapters=adapters, config=config)
         logger.info("quantizing")
         quantize(assignments=assignments, adapters=adapters, config=config)
+        logger.info("exporting to vLLM")
+        export(adapters=adapters, mtp=mtp, config=config)
 
 
 def _log_active_parameters(*, config: MoeConfig) -> None:
@@ -67,7 +73,7 @@ def _log_active_parameters(*, config: MoeConfig) -> None:
         sys.exit(f"experts * expert_width exceeds the layer's {neurons} neurons")
     per_neuron = sum(parameter.numel() for parameter in mlp.parameters()) // neurons
     inactive = config.expert_width * (config.experts - config.active_experts)
-    router = (hidden + 1) * config.experts
+    router = hidden * config.experts
     active = total - len(layers) * (inactive * per_neuron - router)
     logger.info(
         f"active parameters: {active / 1e9:.2f}B of {total / 1e9:.2f}B ({active / total:.0%})"

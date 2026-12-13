@@ -8,7 +8,7 @@ from rich.progress import Progress
 from rich.table import Table
 from transformers import DynamicCache, PreTrainedModel
 
-from moe.shared import CHUNK, Adapter, MoeLayer, calibration_samples, load_model
+from moe.shared import CHUNK, Adapter, MoeLayer, calibration_samples, load_model, route
 from shared import MoeConfig
 
 # Dense tokens per position kept for the KL, the rest of their probability counts as one token.
@@ -73,7 +73,7 @@ def _logit_error(
     divergence = same = 0.0
     # The progress bar goes to the terminal only, not into console.log.
     progress = Progress(console=Console(file=sys.__stderr__), transient=True)
-    bar = progress.add_task("router error", total=2 * sum(len(tokens) for _, tokens in samples))
+    bar = progress.add_task("error", total=2 * sum(len(tokens) for _, tokens in samples))
     with torch.inference_mode(), progress:
         for task, tokens in samples:
             # A whole dense pass and then a whole MoE pass, so only one cache is on the GPU.
@@ -84,7 +84,7 @@ def _logit_error(
                 dense += [
                     part.float().log_softmax(-1).topk(TOP_TOKENS) for part in logits.split(PART)
                 ]
-                progress.update(bar, description=f"router error {task}", advance=len(logits))
+                progress.update(bar, description=f"error {task}", advance=len(logits))
             for layer in layers:
                 layer.route = True
             parts = (
@@ -154,13 +154,11 @@ class _LayerError(MoeLayer):
     ) -> torch.Tensor | None:
         activations = inputs[0][0]
         scores = self.scores(activations=activations)[:, :-1]
-        perfect = scores.topk(self._active).indices
-        chosen = (
-            self._router(self._inputs.float()).topk(self._active).indices
-            if self._router
-            else perfect
-        )
-        moe = self.moe(down_proj=down_proj, activations=activations, chosen=chosen)
+        perfect, weights = route(scores=scores, active=self._active, weighted=False)
+        chosen = perfect
+        if self._router:
+            chosen, weights = route(scores=self._router(self._inputs.float()), active=self._active)
+        moe = self.moe(down_proj=down_proj, activations=activations, weights=weights)
         self._clear_stashed()
         if self.route:
             return moe.to(output.dtype)[None]

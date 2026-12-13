@@ -7,6 +7,7 @@ import tempfile
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
+from pathlib import Path
 from urllib.request import urlopen
 
 from shared.config import GPU, Config
@@ -127,6 +128,11 @@ def _build_command(*, config: Config) -> list[str]:
         "--language-model-only",
     ]
     command += V100_ARGS if config.gpu is GPU.V100 else DEFAULT_ARGS
+    if config.tensor_parallel > 1:
+        # Splitting a 192-neuron expert across four GPUs would cut its 64-neuron scale groups.
+        model = json.loads((Path(config.model) / "config.json").read_text())
+        if model.get("model_type") == "qwen3_5_moe":
+            command.append("--enable-expert-parallel")
     command += ["--override-generation-config", json.dumps({"min_p": config.min_p})]
     if config.draft is not None:
         speculative = {

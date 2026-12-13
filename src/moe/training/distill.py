@@ -8,7 +8,7 @@ from torch.utils.checkpoint import checkpoint
 from transformers import PreTrainedModel
 
 from moe.error import PART, TOP_TOKENS, kl
-from moe.shared import Adapter, MoeLayer
+from moe.shared import Adapter, MoeLayer, route
 from shared import MoeConfig
 from utils import SEED
 from utils.log import logger
@@ -33,17 +33,32 @@ class _DistillLayer(MoeLayer):
     ) -> None:
         mlp = cast("torch.nn.Module", layer.mlp)
         super().__init__(mlp=mlp, assignment=assignment, config=config, adapter=adapter)
-        self._router = adapter.router
+        self._router = adapter.to(self._down_proj.weight.device).router
         self._hooks.append(self._down_proj.register_forward_hook(self._route))
 
     def _route(  # noqa: PLR0917
         self, down_proj: torch.nn.Module, inputs: tuple[torch.Tensor], output: torch.Tensor
     ) -> torch.Tensor:
         with torch.no_grad():
-            chosen = self._router(self._inputs.float()).topk(self._active).indices
-        moe = self.moe(down_proj=down_proj, activations=inputs[0][0], chosen=chosen)
+            _, weights = route(scores=self._router(self._inputs.float()), active=self._active)
+        moe = self.moe(down_proj=down_proj, activations=inputs[0][0], weights=weights)
         self._clear_stashed()
         return moe.to(output.dtype)[None]
+
+
+def routed_layers(
+    *,
+    model: PreTrainedModel,
+    assignments: list[torch.Tensor],
+    adapters: list[Adapter],
+    config: MoeConfig,
+) -> list[_DistillLayer]:
+    return [
+        _DistillLayer(layer=layer, assignment=assignment, config=config, adapter=adapter)
+        for layer, assignment, adapter in zip(
+            model.model.layers, assignments, adapters, strict=True
+        )
+    ]
 
 
 def distill(
@@ -62,12 +77,7 @@ def distill(
         for offset in range(0, len(tokens), WINDOW)
     ]
     dense = _dense_top(model=model, windows=windows)
-    layers = [
-        _DistillLayer(layer=layer, assignment=assignment, config=config, adapter=adapter)
-        for layer, assignment, adapter in zip(
-            model.model.layers, assignments, adapters, strict=True
-        )
-    ]
+    layers = routed_layers(model=model, assignments=assignments, adapters=adapters, config=config)
     trained = [p.requires_grad_() for adapter in adapters for p in adapter.correction_parameters()]
     # Fused, since the default foreach copies every parameter at once.
     optimizer = torch.optim.AdamW(trained, lr=LEARNING_RATE, weight_decay=0.0, fused=True)

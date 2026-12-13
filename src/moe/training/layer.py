@@ -3,7 +3,7 @@ from typing import cast
 
 import torch
 
-from moe.shared import Adapter, MoeLayer
+from moe.shared import Adapter, MoeLayer, route
 from shared import MoeConfig
 
 LEARNING_RATE = 1e-3
@@ -74,9 +74,9 @@ class LayerTrainer(MoeLayer):
             self._clear_stashed()
             return None
         activations = inputs[0][0]
-        chosen = self.tuned.router(self._inputs.float()).topk(self._active).indices
+        _, weights = route(scores=self.tuned.router(self._inputs.float()), active=self._active)
         if self._schedule is None:
-            moe = self.moe(down_proj=down_proj, activations=activations, chosen=chosen)
+            moe = self.moe(down_proj=down_proj, activations=activations, weights=weights)
             self._clear_stashed()
             return moe.to(output.dtype)[None]
         # What the MLP has to add to reach the dense hidden state.
@@ -90,7 +90,7 @@ class LayerTrainer(MoeLayer):
                 moe = self.moe(
                     down_proj=down_proj,
                     activations=activations,
-                    chosen=chosen,
+                    weights=weights,
                     batch=batch,
                 )
                 error, norm = (expected - moe).square().sum(), expected.square().sum()

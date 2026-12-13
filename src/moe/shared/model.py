@@ -1,7 +1,9 @@
 import contextlib
 import gc
+import json
 import sys
 from collections.abc import Callable, Sequence
+from pathlib import Path
 
 import torch
 from rich.console import Console
@@ -21,6 +23,14 @@ class _StopForwardError(Exception):
 
 def _stop_forward(_: torch.nn.Module, __: tuple[torch.Tensor, ...]) -> None:
     raise _StopForwardError
+
+
+def checkpoint_files(*, source: Path, prefix: str = "") -> list[Path]:
+    index = source / "model.safetensors.index.json"
+    if not index.exists():
+        return [source / "model.safetensors"]
+    weights = json.loads(index.read_text())["weight_map"]
+    return sorted({source / file for name, file in weights.items() if name.startswith(prefix)})
 
 
 def load_model(*, config: MoeConfig) -> PreTrainedModel:
