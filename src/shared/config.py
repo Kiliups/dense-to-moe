@@ -53,7 +53,8 @@ class MoeConfig(TaskConfig):
     active_experts: int
     calibration_tokens: int
     error_tokens: int
-    epochs: int
+    router_epochs: int
+    layer_epochs: int
 
     def __post_init__(self) -> None:
         if self.expert_width.bit_count() != 1:

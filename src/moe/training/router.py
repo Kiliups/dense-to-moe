@@ -32,10 +32,14 @@ class RouterTrainer(MoeLayer):
         with torch.no_grad():
             router.zero_()
             router.index_add_(0, self._experts[routed], gate[routed]).div_(config.expert_width)
-        self._optimizer = torch.optim.AdamW([router.requires_grad_()], lr=LEARNING_RATE)
-        steps = config.epochs * sum(math.ceil(len(tokens) / BATCH_TOKENS) for _, tokens in samples)
+        self._optimizer = torch.optim.AdamW(
+            [router.requires_grad_()], lr=LEARNING_RATE, weight_decay=0.0
+        )
+        steps = config.router_epochs * sum(
+            math.ceil(len(tokens) / BATCH_TOKENS) for _, tokens in samples
+        )
         self._schedule = torch.optim.lr_scheduler.LinearLR(
-            self._optimizer, start_factor=1.0, end_factor=0.1, total_iters=steps
+            self._optimizer, start_factor=1.0, end_factor=0.0, total_iters=steps
         )
         self._error = self._norm = torch.zeros((), device=down_proj.weight.device)
         self._hooks.append(down_proj.register_forward_hook(self._train))

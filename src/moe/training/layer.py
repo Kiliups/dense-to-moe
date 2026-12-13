@@ -24,10 +24,14 @@ class LayerTrainer(MoeLayer):
         super().__init__(mlp=mlp, assignment=assignment, config=config, adapter=adapter)
         self.tuned = adapter.requires_grad_(requires_grad=False)
         trained = [adapter.down.weight, adapter.up.weight, adapter.scale]
-        self._optimizer = torch.optim.AdamW([p.requires_grad_() for p in trained], lr=LEARNING_RATE)
-        steps = config.epochs * sum(math.ceil(len(tokens) / BATCH_TOKENS) for _, tokens in samples)
+        self._optimizer = torch.optim.AdamW(
+            [p.requires_grad_() for p in trained], lr=LEARNING_RATE, weight_decay=0.0
+        )
+        steps = config.layer_epochs * sum(
+            math.ceil(len(tokens) / BATCH_TOKENS) for _, tokens in samples
+        )
         self._schedule = torch.optim.lr_scheduler.LinearLR(
-            self._optimizer, start_factor=1.0, end_factor=0.1, total_iters=steps
+            self._optimizer, start_factor=1.0, end_factor=0.0, total_iters=steps
         )
         self._error = self._norm = torch.zeros((), device=self._down_proj.weight.device)
         self.dense = True

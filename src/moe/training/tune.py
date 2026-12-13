@@ -28,7 +28,7 @@ def tune(*, assignments: list[torch.Tensor], config: MoeConfig) -> list[Adapter]
         samples=samples,
         trainers=routers,
         modes=[lambda: None],
-        epochs=config.epochs,
+        epochs=config.router_epochs,
         stage="router",
         error="router error",
     )
@@ -44,7 +44,7 @@ def tune(*, assignments: list[torch.Tensor], config: MoeConfig) -> list[Adapter]
         samples=samples,
         trainers=layers,
         modes=[partial(_set_dense, layers=layers, dense=dense) for dense in (True, False)],
-        epochs=config.epochs,
+        epochs=config.layer_epochs,
         stage="correction",
         error="layer error",
     )
