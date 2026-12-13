@@ -6,7 +6,7 @@ from typing import Any
 
 import torch
 
-from moe.shared import Adapter, active_steps
+from moe.shared import Adapter
 from shared import MoeConfig
 from utils.log import logger
 
@@ -46,7 +46,6 @@ def save_metrics(
     metrics = {
         "commit": os.environ["COMMIT"],
         "config": asdict(config),
-        "active_experts": active_steps(config=config),
         "tokens": router_error["tokens"],
         "layers": router_error["layers"],
         "logit_error": router_error["logit_error"],
