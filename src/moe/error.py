@@ -70,7 +70,8 @@ def _logit_error(
     bar = progress.add_task("router error", total=sum(len(tokens) for _, tokens in samples))
     with torch.inference_mode(), progress:
         for task, tokens in samples:
-            caches = [DynamicCache(config=model.config) for _ in actives]
+            # On the CPU, since one per active count of a long sample does not fit beside the model.
+            caches = [DynamicCache(config=model.config, offloading=True) for _ in actives]
             for offset in range(0, len(tokens), CHUNK):
                 chunk = torch.tensor([tokens[offset : offset + CHUNK]], device=model.device)
                 for index, (active, cache) in enumerate(zip(actives, caches, strict=True)):
