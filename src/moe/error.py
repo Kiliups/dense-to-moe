@@ -48,7 +48,7 @@ def log_router_error(
     title = "Tuned router error" if adapters else "Perfect router error"
     if adapters and not correction:
         title = "Router-only error"
-    columns = ["error", "topk_recall"] if adapters else ["error"]
+    columns = ["error", "topk_recall", "score_recall"] if adapters else ["error"]
     table = Table("Layer", f"k={config.active_experts}", *columns[1:], title=title)
     layer_metrics = [layer.metrics() for layer in layers]
     rows = [[metrics[column] for column in columns] for metrics in layer_metrics]
@@ -142,6 +142,9 @@ class _LayerError(MoeLayer):
         self._error = torch.zeros((), device=device)
         self._norm = torch.zeros((), device=device)
         self._overlap = torch.zeros((), device=device)
+        # The perfect router's scores of the chosen and of the perfect experts.
+        self._captured = torch.zeros((), device=device)
+        self._best = torch.zeros((), device=device)
         self._usage = torch.zeros(config.experts, dtype=torch.int64, device=device)
         self.route = False  # whether the experts' output replaces the dense one
         self._hooks.append(self._down_proj.register_forward_hook(self._measure))
@@ -150,7 +153,8 @@ class _LayerError(MoeLayer):
         self, down_proj: torch.nn.Module, inputs: tuple[torch.Tensor], output: torch.Tensor
     ) -> torch.Tensor | None:
         activations = inputs[0][0]
-        perfect = self.scores(activations=activations)[:, :-1].topk(self._active).indices
+        scores = self.scores(activations=activations)[:, :-1]
+        perfect = scores.topk(self._active).indices
         chosen = (
             self._router(self._inputs.float()).topk(self._active).indices
             if self._router
@@ -164,6 +168,8 @@ class _LayerError(MoeLayer):
         self._error += (dense - moe).square().sum()
         self._norm += dense.square().sum()
         self._overlap += (chosen[:, :, None] == perfect[:, None, :]).sum()
+        self._captured += scores.gather(1, chosen).sum()
+        self._best += scores.gather(1, perfect).sum()
         self._usage += chosen.flatten().bincount(minlength=len(self._usage))
         return None
 
@@ -174,4 +180,5 @@ class _LayerError(MoeLayer):
         }
         if self._router:
             result["topk_recall"] = (self._overlap / self._usage.sum()).item()
+            result["score_recall"] = (self._captured / self._best.clamp_min(1e-8)).item()
         return result

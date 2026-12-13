@@ -6,9 +6,8 @@ import torch
 from moe.shared import Adapter, MoeLayer
 from shared import MoeConfig
 
-LEARNING_RATE = 1e-3
+LEARNING_RATE = 3e-4
 BATCH_TOKENS = 512
-TEMPERATURE = 0.25  # of the router's targets, of scores relative to the token's top
 
 
 class RouterTrainer(MoeLayer):
@@ -46,7 +45,6 @@ class RouterTrainer(MoeLayer):
         self._schedule = torch.optim.lr_scheduler.LinearLR(
             self._optimizer, start_factor=1.0, end_factor=0.0, total_iters=steps
         )
-        self._pos_weight = gate.new_tensor((config.experts - self._active) / self._active)
         self._error = self._norm = torch.zeros((), device=down_proj.weight.device)
         # Epoch 1 warms up on dense inputs; later epochs route MoE outputs to match inference.
         self.moe_input = False
@@ -65,18 +63,13 @@ class RouterTrainer(MoeLayer):
         scores = self.scores(activations=activations)[:, :-1]
         perfect = scores.topk(self._active).indices
         chosen = torch.empty_like(perfect)
-        # Learn both membership in the top k and the relative contribution of each expert.
-        membership = torch.zeros_like(scores).scatter_(1, perfect, 1.0)
+        # Learn every expert's contribution relative to the token's top expert.
         relative = scores / scores.amax(dim=1, keepdim=True).clamp_min(1e-8)
-        targets = (relative / TEMPERATURE).softmax(dim=1)
         # Several steps per forward pass, on shuffled batches, since its tokens follow each other.
         for batch in torch.randperm(len(scores), device=scores.device).split(BATCH_TOKENS):
             with torch.enable_grad():
                 logits = self.tuned.router(self._inputs[batch].float())
-                bce = torch.nn.functional.binary_cross_entropy_with_logits(
-                    logits, membership[batch], pos_weight=self._pos_weight
-                )
-                (bce + torch.nn.functional.cross_entropy(logits, targets[batch])).backward()
+                torch.nn.functional.mse_loss(logits, relative[batch]).backward()
             chosen[batch] = logits.detach().topk(self._active).indices
             self._optimizer.step()
             self._optimizer.zero_grad()
