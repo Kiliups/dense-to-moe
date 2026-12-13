@@ -20,7 +20,7 @@ open_science = 256
 parallel = 2
 
 [h100]
-parallel = 20
+parallel = 10
 draft = 3
 
 [a100]

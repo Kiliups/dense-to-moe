@@ -28,7 +28,7 @@ class Calibration(TaskRunner[MoeConfig]):
 
     def _swe_rebench_v2(self) -> Task:
         return task_with(
-            harbor(package_name="ibragim-badertdinov/swe-rebench-v2.1-rl"),
+            harbor(package_name="ibragim-badertdinov/swe-rebench-v2.1-rl", n_tasks=100),
             name="swe_rebench_v2",
             solver=self._agent(),
         )
