@@ -11,13 +11,7 @@ from inspect_ai.event import ModelEvent
 from inspect_ai.log import list_eval_logs, read_eval_log_samples
 from rich.console import Console
 from rich.progress import Progress
-from transformers import (
-    AutoConfig,
-    AutoModelForCausalLM,
-    CompressedTensorsConfig,
-    DynamicCache,
-    PreTrainedModel,
-)
+from transformers import AutoModelForCausalLM, DynamicCache, PreTrainedModel
 
 from shared import MoeConfig
 from utils import SEED
@@ -33,24 +27,8 @@ SKETCH = 1024
 def load_model(*, config: MoeConfig) -> PreTrainedModel:
     gc.collect()  # accelerate's hooks keep a previous model alive in reference cycles
     torch._C._accelerator_setAllocatorSettings("expandable_segments:True")  # noqa: SLF001
-    model_config = AutoConfig.from_pretrained(config.model)
-    quantization = model_config.quantization_config
-    quantization["ignore"] = [
-        name.replace("model.language_model.", "model.") for name in quantization["ignore"]
-    ]
-    # Evenly, since "auto" balances the compressed sizes, not the dequantized ones.
-    gpus, layers = torch.cuda.device_count(), model_config.get_text_config().num_hidden_layers
-    device_map = {
-        "model.embed_tokens": 0,
-        **{f"model.layers.{layer}": layer * gpus // layers for layer in range(layers)},
-        **dict.fromkeys(("model.norm", "model.rotary_emb", "lm_head"), gpus - 1),
-    }
     return AutoModelForCausalLM.from_pretrained(
-        config.model,
-        config=model_config,
-        dtype=torch.bfloat16,
-        device_map=device_map,
-        quantization_config=CompressedTensorsConfig(dequantize=True),
+        config.model, dtype=torch.bfloat16, device_map="auto"
     )
 
 
