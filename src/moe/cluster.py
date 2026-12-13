@@ -1,4 +1,5 @@
 import torch
+from sklearn.cluster import kmeans_plusplus
 
 from shared import MoeConfig
 from utils import SEED
@@ -20,8 +21,14 @@ def cluster(
 
 def _kmeans(*, features: torch.Tensor, experts: int, width: int) -> torch.Tensor:
     """Balanced k-means of every layer's neurons' profiles into experts of equal width."""
+    centroids = torch.stack(
+        [
+            torch.from_numpy(kmeans_plusplus(layer.numpy(), experts, random_state=SEED)[0])
+            for layer in features
+        ]
+    )
     features = features.to("cuda" if torch.cuda.is_available() else "cpu")
-    centroids = _kmeans_plus_plus(features=features, experts=experts)
+    centroids = centroids.to(features.device)
     parts = torch.full(features.shape[:2], -1, device=features.device)
     stable = 0
     while stable < STABLE:
@@ -31,22 +38,6 @@ def _kmeans(*, features: torch.Tensor, experts: int, width: int) -> torch.Tensor
         index = parts[..., None].expand_as(features)
         centroids = features.new_zeros(centroids.shape).scatter_add_(1, index, features).div_(width)
     return parts.cpu()
-
-
-def _kmeans_plus_plus(*, features: torch.Tensor, experts: int) -> torch.Tensor:
-    """Pick per layer each next centroid by its squared distance to the nearest one yet."""
-    generator = torch.Generator(features.device).manual_seed(SEED)
-    layers = torch.arange(len(features), device=features.device)
-    index = torch.randint(
-        features.shape[1], (len(features),), generator=generator, device=features.device
-    )
-    nearest = torch.full(features.shape[:2], torch.inf, device=features.device)
-    centroids: list[torch.Tensor] = []
-    for _ in range(experts):
-        centroids.append(features[layers, index])
-        nearest = nearest.minimum(torch.cdist(features, centroids[-1][:, None])[..., 0].square())
-        index = torch.multinomial(nearest, 1, generator=generator)[:, 0]
-    return torch.stack(centroids, dim=1)
 
 
 def _assign(*, distance: torch.Tensor, width: int) -> torch.Tensor:
