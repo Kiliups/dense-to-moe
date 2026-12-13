@@ -55,6 +55,7 @@ class MoeConfig(TaskConfig):
     error_tokens: int
     router_epochs: int
     layer_epochs: int
+    distill_epochs: int
 
     def __post_init__(self) -> None:
         if self.expert_width <= 0:

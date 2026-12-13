@@ -9,7 +9,8 @@ active_experts = 4
 calibration_tokens = 1_000_000
 error_tokens = 256_000
 router_epochs = 4
-layer_epochs = 2
+layer_epochs = 4
+distill_epochs = 1
 
 [samples]
 swe_rebench_v2 = 4

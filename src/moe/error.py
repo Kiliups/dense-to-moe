@@ -94,7 +94,7 @@ def _logit_error(
             )
             for part, (top, indices) in zip(parts, dense, strict=True):
                 log = part.float().log_softmax(-1)
-                divergence += _kl(log=log, top=top, indices=indices).item()
+                divergence += kl(log=log, top=top, indices=indices).item()
                 same += (log.argmax(-1) == indices[:, 0]).sum().item()
                 progress.update(bar, advance=len(part))
     count = sum(len(tokens) for _, tokens in samples)
@@ -109,7 +109,7 @@ def _forward(*, model: PreTrainedModel, tokens: list[int]) -> Iterator[torch.Ten
         yield model(input_ids=chunk, past_key_values=cache).logits[0]
 
 
-def _kl(*, log: torch.Tensor, top: torch.Tensor, indices: torch.Tensor) -> torch.Tensor:
+def kl(*, log: torch.Tensor, top: torch.Tensor, indices: torch.Tensor) -> torch.Tensor:
     """Return the summed KL from dense over its top tokens and the rest of the vocabulary."""
     chosen = log.gather(-1, indices)
     dense, moe = (

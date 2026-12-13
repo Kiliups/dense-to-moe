@@ -6,12 +6,13 @@ import torch
 from transformers import PreTrainedModel
 
 from moe.shared import Adapter, calibration_samples, feed, load_model
+from moe.training.distill import distill
 from moe.training.layer import LayerTrainer
 from moe.training.router import RouterTrainer
 from shared import MoeConfig
 from utils.log import logger
 
-BLOCK_LAYERS = 8
+BLOCK_LAYERS = 16
 
 
 def tune(
@@ -20,7 +21,8 @@ def tune(
     config: MoeConfig,
     block_layers: int = BLOCK_LAYERS,
 ) -> list[Adapter]:
-    """Learn the perfect router's choices, then correct the hidden states block by block."""
+    """Learn the perfect router's choices, correct the hidden states block by block, then
+    distill the dense model's logits end to end."""
     if block_layers <= 0:
         raise ValueError("block_layers must be positive")
     model = load_model(config=config)
@@ -36,6 +38,14 @@ def tune(
             samples=samples,
             config=config,
             block_layers=block_layers,
+        )
+    if config.distill_epochs > 0:
+        distill(
+            model=model,
+            assignments=assignments,
+            adapters=adapters,
+            samples=samples,
+            config=config,
         )
     return adapters
 
