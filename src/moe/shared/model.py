@@ -9,8 +9,9 @@ from transformers import AutoModelForCausalLM, DynamicCache, PreTrainedModel
 
 from shared import MoeConfig
 
-# Tokens per forward pass through the cache, so a long call's activations fit in memory.
-FORWARD_TOKENS = 4096
+# Tokens per forward pass through the cache, so a long call's activations fit in memory, and
+# the replay's random ±1 sums of each neuron's contributions.
+CHUNK = 2048
 
 
 def load_model(*, config: MoeConfig) -> PreTrainedModel:
@@ -34,12 +35,12 @@ def feed(
     with torch.no_grad(), progress:
         for task, tokens in samples:
             caches = [DynamicCache(config=model.config) for _ in modes]
-            for offset in range(0, len(tokens), FORWARD_TOKENS):
+            for offset in range(0, len(tokens), CHUNK):
                 for mode, cache in zip(modes, caches, strict=True):
                     mode()
                     model(
                         input_ids=torch.tensor(
-                            [tokens[offset : offset + FORWARD_TOKENS]], device=model.device
+                            [tokens[offset : offset + CHUNK]], device=model.device
                         ),
                         past_key_values=cache,
                         logits_to_keep=1,

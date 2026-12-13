@@ -12,8 +12,8 @@ def cluster(
 ) -> list[torch.Tensor]:
     """Return per layer the expert of every neuron, -1 for shared, as ExpertWeaver with fixed
     sizes."""
-    # The neurons with the highest contribution quantile are shared, the rest are routed.
-    routed = torch.stack([q.argsort()[: config.experts * config.expert_width] for _, q in layers])
+    # The neurons with the highest sum of square root contributions are shared, the rest routed.
+    routed = torch.stack([r.argsort()[: config.experts * config.expert_width] for _, r in layers])
     features = torch.stack([p[:, r].T for (p, _), r in zip(layers, routed, strict=True)])
     parts = _kmeans(features=features, experts=config.experts, width=config.expert_width)
     return list(torch.full((len(layers), layers[0][0].shape[1]), -1).scatter_(1, routed, parts))

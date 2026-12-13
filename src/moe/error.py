@@ -8,7 +8,7 @@ from rich.table import Table
 from transformers import DynamicCache, PreTrainedModel
 
 from moe.shared import (
-    FORWARD_TOKENS,
+    CHUNK,
     Adapter,
     MoeLayer,
     active_steps,
@@ -71,10 +71,8 @@ def _logit_error(
     with torch.inference_mode(), progress:
         for task, tokens in samples:
             caches = [DynamicCache(config=model.config) for _ in actives]
-            for offset in range(0, len(tokens), FORWARD_TOKENS):
-                chunk = torch.tensor(
-                    [tokens[offset : offset + FORWARD_TOKENS]], device=model.device
-                )
+            for offset in range(0, len(tokens), CHUNK):
+                chunk = torch.tensor([tokens[offset : offset + CHUNK]], device=model.device)
                 for index, (active, cache) in enumerate(zip(actives, caches, strict=True)):
                     for layer in layers:
                         layer.task, layer.route = task, active
