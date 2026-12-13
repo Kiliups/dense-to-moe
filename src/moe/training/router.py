@@ -25,7 +25,6 @@ class RouterTrainer(MoeLayer):
             hidden=down_proj.out_features,
             neurons=down_proj.in_features,
             experts=config.experts,
-            shared=(assignment < 0).sum().item(),
         ).to(down_proj.weight.device)
         super().__init__(mlp=mlp, assignment=assignment, config=config, adapter=None)
         gate = cast("torch.nn.Linear", mlp.gate_proj).weight.float()

@@ -5,7 +5,7 @@ import torch
 from shared import MoeConfig
 
 RANK = 512  # of the correction that makes up for the experts a token skips
-SHARED_RANK = 128  # shared by the gate and up projections
+EXPERT_RANK = 128  # of every expert's gate and up projections, shared by both
 
 
 def route(
@@ -19,23 +19,22 @@ def route(
 
 
 class Adapter(torch.nn.Module):
-    """A layer's learned router and mergeable low-rank corrections for down_proj and shared MLP."""
+    """A layer's learned router and mergeable low-rank corrections for down_proj and every
+    expert's gate and up projections."""
 
-    def __init__(self, *, hidden: int, neurons: int, experts: int, shared: int = 0) -> None:
+    def __init__(self, *, hidden: int, neurons: int, experts: int) -> None:
         super().__init__()
         self.router = torch.nn.Linear(hidden, experts, bias=False)
         self.down = torch.nn.Linear(neurons, RANK, bias=False)
         self.up = torch.nn.Linear(RANK, hidden, bias=False)
         torch.nn.init.zeros_(self.up.weight)  # starts as the untuned MoE
         self.scale = torch.nn.Parameter(torch.ones(()))  # of the correction, learned per layer
-        self.shared = shared
-        if shared:
-            self.shared_in = torch.nn.Linear(hidden, SHARED_RANK, bias=False)
-            self.shared_gate = torch.nn.Linear(SHARED_RANK, shared, bias=False)
-            self.shared_up = torch.nn.Linear(SHARED_RANK, shared, bias=False)
-            torch.nn.init.zeros_(self.shared_gate.weight)
-            torch.nn.init.zeros_(self.shared_up.weight)
-            self.shared_scale = torch.nn.Parameter(torch.ones(()))
+        self.experts_in = torch.nn.Linear(hidden, EXPERT_RANK, bias=False)
+        self.experts_gate = torch.nn.Linear(EXPERT_RANK, neurons, bias=False)
+        self.experts_up = torch.nn.Linear(EXPERT_RANK, neurons, bias=False)
+        torch.nn.init.zeros_(self.experts_gate.weight)
+        torch.nn.init.zeros_(self.experts_up.weight)
+        self.experts_scale = torch.nn.Parameter(torch.ones(()))
 
     def correction_parameters(self) -> list[torch.nn.Parameter]:
         router = set(self.router.parameters())
@@ -44,16 +43,10 @@ class Adapter(torch.nn.Module):
     def correction(self, *, activations: torch.Tensor) -> torch.Tensor:
         return self.scale * self.up(self.down(activations.float()))
 
-    def shared_correction(
-        self, *, inputs: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor] | None:
-        """Return `(delta_gate, delta_up)` for shared neurons, or `None` when `shared == 0`."""
-        if not self.shared:
-            return None
-        trunk = self.shared_in(inputs.float())
-        delta_gate = self.shared_scale * self.shared_gate(trunk)
-        delta_up = self.shared_scale * self.shared_up(trunk)
-        return delta_gate, delta_up
+    def expert_correction(self, *, inputs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return `(delta_gate, delta_up)` for every neuron."""
+        trunk = self.experts_scale * self.experts_in(inputs.float())
+        return self.experts_gate(trunk), self.experts_up(trunk)
 
 
 class MoeLayer:
@@ -77,17 +70,16 @@ class MoeLayer:
         self.adapter = adapter
         self._clear_stashed()
         self._hooks = [mlp.register_forward_pre_hook(self._stash)]
-        if adapter and adapter.shared:
-            self._shared_idx = (assignment < 0).nonzero(as_tuple=True)[0].to(device)
+        if adapter:
             gate_proj = cast("torch.nn.Module", mlp.gate_proj)
             up_proj = cast("torch.nn.Module", mlp.up_proj)
             self._hooks += [
-                gate_proj.register_forward_hook(self._stash_shared_gate),
-                up_proj.register_forward_hook(self._stash_shared_up),
+                gate_proj.register_forward_hook(self._stash_gate),
+                up_proj.register_forward_hook(self._stash_up),
             ]
 
     def _clear_stashed(self) -> None:
-        self._inputs = self._shared_gate = self._shared_up = torch.empty(0)
+        self._inputs = self._gate = self._up = torch.empty(0)
 
     def remove(self) -> None:
         """Remove the hooks, so the layer stops acting on the model."""
@@ -98,15 +90,15 @@ class MoeLayer:
     def _stash(self, _: torch.nn.Module, inputs: tuple[torch.Tensor]) -> None:  # noqa: PLR0917
         self._inputs = inputs[0][0]
 
-    def _stash_shared_gate(  # noqa: PLR0917
+    def _stash_gate(  # noqa: PLR0917
         self, _: torch.nn.Module, __: tuple[torch.Tensor], output: torch.Tensor
     ) -> None:
-        self._shared_gate = output[0].index_select(-1, self._shared_idx)
+        self._gate = output[0]
 
-    def _stash_shared_up(  # noqa: PLR0917
+    def _stash_up(  # noqa: PLR0917
         self, _: torch.nn.Module, __: tuple[torch.Tensor], output: torch.Tensor
     ) -> None:
-        self._shared_up = output[0].index_select(-1, self._shared_idx)
+        self._up = output[0]
 
     def scores(self, *, activations: torch.Tensor) -> torch.Tensor:
         """Return per token how much each expert contributes to the output, the shared last."""
@@ -124,13 +116,13 @@ class MoeLayer:
     ) -> torch.Tensor:
         """Combine the weighted routed experts and the always-on shared expert."""
         weights = torch.nn.functional.pad(weights[batch], (0, 1), value=1.0)
-        kept = activations[batch] * weights[:, self._experts].to(activations.dtype)
-        delta = self.adapter.shared_correction(inputs=self._inputs[batch]) if self.adapter else None
-        if delta is not None:
-            gate, up = delta
-            shared = torch.nn.functional.silu(self._shared_gate[batch].float() + gate) * (
-                self._shared_up[batch].float() + up
+        activations = activations[batch]
+        if self.adapter:
+            gate, up = self.adapter.expert_correction(inputs=self._inputs[batch])
+            corrected = torch.nn.functional.silu(self._gate[batch].float() + gate) * (
+                self._up[batch].float() + up
             )
-            kept.index_copy_(-1, self._shared_idx, shared.to(kept.dtype))
+            activations = corrected.to(activations.dtype)
+        kept = activations * weights[:, self._experts].to(activations.dtype)
         output = down_proj.forward(kept).float()
         return output + self.adapter.correction(activations=kept) if self.adapter else output

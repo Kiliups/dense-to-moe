@@ -18,11 +18,9 @@ def merge(
     with torch.no_grad():
         gate_float, up_float = gate.float(), up.float()
         down_float = down.float() + adapter.scale * adapter.up.weight @ adapter.down.weight
-        if adapter.shared:
-            shared = (assignment < 0).nonzero(as_tuple=True)[0]
-            trunk = adapter.shared_scale * adapter.shared_in.weight
-            gate_float[shared] += adapter.shared_gate.weight @ trunk
-            up_float[shared] += adapter.shared_up.weight @ trunk
+        trunk = adapter.experts_scale * adapter.experts_in.weight
+        gate_float += adapter.experts_gate.weight @ trunk
+        up_float += adapter.experts_up.weight @ trunk
         order = (assignment % (experts + 1)).argsort(stable=True)
         gate.copy_(gate_float[order])
         up.copy_(up_float[order])
