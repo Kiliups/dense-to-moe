@@ -13,7 +13,7 @@ from shared import MoeConfig
 from utils import SEED
 from utils.log import logger
 
-WINDOW = 4096  # tokens per step, each without the ones before, since checkpointing has no cache
+WINDOW = 2048  # tokens per step, each without the ones before, since checkpointing has no cache
 LEARNING_RATE = 1e-4
 MAX_GRAD_NORM = 1.0
 
