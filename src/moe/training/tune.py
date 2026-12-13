@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from functools import partial
 from itertools import batched
 from statistics import fmean
@@ -5,7 +6,7 @@ from statistics import fmean
 import torch
 from transformers import PreTrainedModel
 
-from moe.shared import Adapter, calibration_samples, feed, load_model
+from moe.shared import Adapter, calibration_samples, feed
 from moe.training.distill import distill
 from moe.training.layer import LayerTrainer
 from moe.training.router import RouterTrainer
@@ -17,19 +18,21 @@ BLOCK_LAYERS = 16
 
 def tune(
     *,
+    model: PreTrainedModel,
     assignments: list[torch.Tensor],
     config: MoeConfig,
+    measure: Callable[..., None],
     block_layers: int = BLOCK_LAYERS,
 ) -> list[Adapter]:
     """Learn the perfect router's choices, correct the hidden states block by block, then
-    distill the dense model's logits end to end."""
+    distill the dense model's logits end to end, measuring the adapters after each step."""
     if block_layers <= 0:
         raise ValueError("block_layers must be positive")
-    model = load_model(config=config)
     model.requires_grad_(requires_grad=False)
     samples = calibration_samples(config=config)
     pairs = list(zip(model.model.layers, assignments, strict=True))
     adapters = _tune_routers(model=model, pairs=pairs, samples=samples, config=config)
+    measure(step="trained router", adapters=adapters)
     if config.layer_epochs > 0:
         _tune_layers(
             model=model,
@@ -39,6 +42,7 @@ def tune(
             config=config,
             block_layers=block_layers,
         )
+        measure(step="layer correction", adapters=adapters)
     if config.distill_epochs > 0:
         distill(
             model=model,
@@ -47,6 +51,7 @@ def tune(
             samples=samples,
             config=config,
         )
+        measure(step="distillation", adapters=adapters)
     return adapters
 
 

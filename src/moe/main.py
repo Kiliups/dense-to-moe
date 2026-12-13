@@ -1,14 +1,16 @@
 import sys
+from functools import partial
+from typing import Any
 
 from accelerate import init_empty_weights
 from transformers import AutoConfig, AutoModelForCausalLM
 
 from moe.calibration import Calibration
 from moe.cluster import cluster
-from moe.error import log_router_error
+from moe.error import log_error
 from moe.replay import replay
 from moe.report import load_experts, save_adapters, save_experts, save_metrics
-from moe.shared import calibration_log
+from moe.shared import calibration_log, load_model
 from moe.training import tune
 from shared import MoeConfig, load_config
 from utils.log import logger
@@ -33,23 +35,14 @@ def main() -> None:
         assignments = cluster(layers=profiles, config=config)
         del profiles
     save_experts(assignments=assignments, config=config)
-    logger.info("router error")
-    router_error = log_router_error(assignments=assignments, config=config)
+    model = load_model(config=config)
+    errors: dict[str, dict[str, Any]] = {}
+    measure = partial(log_error, model=model, assignments=assignments, config=config, errors=errors)
+    measure(step="perfect router")
     logger.info("tuning")
-    adapters = tune(assignments=assignments, config=config)
+    adapters = tune(model=model, assignments=assignments, config=config, measure=measure)
     save_adapters(adapters=adapters, config=config)
-    logger.info("router-only error")
-    router_only_error = log_router_error(
-        assignments=assignments, config=config, adapters=adapters, correction=False
-    )
-    logger.info("tuned router error")
-    tuned_error = log_router_error(assignments=assignments, config=config, adapters=adapters)
-    save_metrics(
-        router_error=router_error,
-        router_only_error=router_only_error,
-        tuned_error=tuned_error,
-        config=config,
-    )
+    save_metrics(errors=errors, config=config)
 
 
 def _log_active_parameters(*, config: MoeConfig) -> None:
