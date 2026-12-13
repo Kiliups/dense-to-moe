@@ -4,8 +4,7 @@ from typing import cast
 
 import torch
 
-from moe.layer import Adapter, MoeLayer
-from moe.replay import calibration_samples, feed, load_model
+from moe.shared import Adapter, MoeLayer, calibration_samples, feed, load_model
 from shared import MoeConfig
 from utils.log import logger
 

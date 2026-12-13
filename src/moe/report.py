@@ -6,8 +6,7 @@ from typing import Any
 
 import torch
 
-from moe.error import active_steps
-from moe.layer import Adapter
+from moe.shared import Adapter, active_steps
 from shared import MoeConfig
 from utils.log import logger
 

@@ -6,9 +6,10 @@ from transformers import AutoConfig, AutoModelForCausalLM
 from moe.calibration import Calibration
 from moe.cluster import cluster
 from moe.error import log_router_error
-from moe.replay import calibration_log, replay
+from moe.replay import replay
 from moe.report import load_experts, save_adapters, save_experts, save_metrics
-from moe.tune import tune
+from moe.shared import calibration_log
+from moe.training import tune
 from shared import MoeConfig, load_config
 from utils.log import logger
 

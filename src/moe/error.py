@@ -7,18 +7,18 @@ from rich.progress import Progress
 from rich.table import Table
 from transformers import DynamicCache, PreTrainedModel
 
-from moe.layer import Adapter, MoeLayer
-from moe.replay import FORWARD_TOKENS, calibration_samples, load_model
+from moe.shared import (
+    FORWARD_TOKENS,
+    Adapter,
+    MoeLayer,
+    active_steps,
+    calibration_samples,
+    load_model,
+)
 from shared import MoeConfig
 
-STEPS = 3  # powers of two compared below and above config.active_experts
 # Fewer for the logit error, each of which costs a full forward pass over the tokens.
 LOSS_STEPS = 1
-
-
-def active_steps(*, config: MoeConfig, powers: int = STEPS) -> list[int]:
-    steps = (int(config.active_experts * 2.0**step) for step in range(-powers, powers + 1))
-    return [active for active in steps if 1 <= active <= config.experts]
 
 
 def log_router_error(
