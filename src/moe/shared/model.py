@@ -1,3 +1,4 @@
+import contextlib
 import gc
 import sys
 from collections.abc import Callable, Sequence
@@ -14,6 +15,14 @@ from shared import MoeConfig
 CHUNK = 2048
 
 
+class _StopForwardError(Exception):
+    """Internal signal raised by a pre-hook to skip layers after the active block."""
+
+
+def _stop_forward(_: torch.nn.Module, __: tuple[torch.Tensor, ...]) -> None:
+    raise _StopForwardError
+
+
 def load_model(*, config: MoeConfig) -> PreTrainedModel:
     gc.collect()  # accelerate's hooks keep a previous model alive in reference cycles
     torch._C._accelerator_setAllocatorSettings("expandable_segments:True")  # noqa: SLF001
@@ -28,21 +37,23 @@ def feed(
     samples: list[tuple[str, list[int]]],
     description: str,
     modes: Sequence[Callable[[], None]] = (lambda: None,),
+    stop_before: torch.nn.Module | None = None,
 ) -> None:
     """Run the samples through the model, once per mode, each with its own cache."""
     progress = Progress(console=Console(file=sys.__stderr__), transient=True)
     bar = progress.add_task(description, total=sum(len(tokens) for _, tokens in samples))
-    with torch.no_grad(), progress:
+    hook = (
+        stop_before.register_forward_pre_hook(_stop_forward, prepend=True)
+        if stop_before is not None
+        else contextlib.nullcontext()
+    )
+    with hook, torch.no_grad(), progress:
         for task, tokens in samples:
             caches = [DynamicCache(config=model.config) for _ in modes]
             for offset in range(0, len(tokens), CHUNK):
+                chunk = torch.tensor([tokens[offset : offset + CHUNK]], device=model.device)
                 for mode, cache in zip(modes, caches, strict=True):
                     mode()
-                    model(
-                        input_ids=torch.tensor(
-                            [tokens[offset : offset + CHUNK]], device=model.device
-                        ),
-                        past_key_values=cache,
-                        logits_to_keep=1,
-                    )
+                    with contextlib.suppress(_StopForwardError):
+                        model(input_ids=chunk, past_key_values=cache, logits_to_keep=1)
             progress.update(bar, description=f"{description} {task}", advance=len(tokens))

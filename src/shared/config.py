@@ -57,8 +57,10 @@ class MoeConfig(TaskConfig):
     layer_epochs: int
 
     def __post_init__(self) -> None:
-        if self.expert_width.bit_count() != 1:
-            raise ValueError("expert_width must be a power of two")
+        if self.expert_width <= 0:
+            raise ValueError("expert_width must be positive")
+        if not 1 <= self.active_experts <= self.experts:
+            raise ValueError("active_experts must be between 1 and experts")
 
 
 def load_config[T: Config](*, config: type[T]) -> T:

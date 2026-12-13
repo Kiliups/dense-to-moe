@@ -31,15 +31,25 @@ def main() -> None:
         profiles = replay(config=config)
         logger.info("clustering")
         assignments = cluster(layers=profiles, config=config)
+        del profiles
     save_experts(assignments=assignments, config=config)
     logger.info("router error")
     router_error = log_router_error(assignments=assignments, config=config)
     logger.info("tuning")
     adapters = tune(assignments=assignments, config=config)
     save_adapters(adapters=adapters, config=config)
+    logger.info("router-only error")
+    router_only_error = log_router_error(
+        assignments=assignments, config=config, adapters=adapters, correction=False
+    )
     logger.info("tuned router error")
     tuned_error = log_router_error(assignments=assignments, config=config, adapters=adapters)
-    save_metrics(router_error=router_error, tuned_error=tuned_error, config=config)
+    save_metrics(
+        router_error=router_error,
+        router_only_error=router_only_error,
+        tuned_error=tuned_error,
+        config=config,
+    )
 
 
 def _log_active_parameters(*, config: MoeConfig) -> None:
@@ -49,9 +59,11 @@ def _log_active_parameters(*, config: MoeConfig) -> None:
     layers = model.model.layers
     mlp = layers[0].mlp
     hidden, neurons = mlp.down_proj.out_features, mlp.down_proj.in_features
+    if config.experts * config.expert_width > neurons:
+        sys.exit(f"experts * expert_width exceeds the layer's {neurons} neurons")
     per_neuron = sum(parameter.numel() for parameter in mlp.parameters()) // neurons
     inactive = config.expert_width * (config.experts - config.active_experts)
-    router = hidden * config.experts
+    router = (hidden + 1) * config.experts
     active = total - len(layers) * (inactive * per_neuron - router)
     logger.info(
         f"active parameters: {active / 1e9:.2f}B of {total / 1e9:.2f}B ({active / total:.0%})"

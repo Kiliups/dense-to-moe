@@ -4,7 +4,7 @@ from sklearn.cluster import kmeans_plusplus
 from shared import MoeConfig
 from utils import SEED
 
-STABLE = 4
+MAX_ITERS = 100
 
 
 def cluster(
@@ -20,28 +20,38 @@ def cluster(
 
 
 def _kmeans(*, features: torch.Tensor, experts: int, width: int) -> torch.Tensor:
-    """Balanced k-means of every layer's neurons' profiles into experts of equal width."""
-    centroids = torch.stack(
-        [
-            torch.from_numpy(kmeans_plusplus(layer.numpy(), experts, random_state=SEED)[0])
-            for layer in features
-        ]
-    )
+    """Balanced spherical k-means, weighting each neuron's direction by its profile norm."""
+    seeds = []
+    for layer in features:
+        weights = layer.norm(dim=-1).clamp_min_(1e-8)
+        unit = (layer / weights[:, None]).numpy()
+        initial, _ = kmeans_plusplus(
+            unit, experts, sample_weight=weights.numpy(), random_state=SEED
+        )
+        seeds.append(torch.from_numpy(initial))
     features = features.to("cuda" if torch.cuda.is_available() else "cpu")
-    centroids = centroids.to(features.device)
-    parts = torch.full(features.shape[:2], -1, device=features.device)
-    stable = 0
-    while stable < STABLE:
-        new = _assign(distance=torch.cdist(features, centroids), width=width)
-        stable = stable + 1 if torch.equal(new, parts) else 0
+    centroids = torch.stack(seeds).to(features.device)
+    best = parts = torch.full(features.shape[:2], -1, device=features.device)
+    best_score = features.new_full((len(features),), -torch.inf)
+    for _ in range(MAX_ITERS):
+        # Dotting raw profiles with unit centers gives norm-weighted cosine similarity.
+        new = _assign(distance=-(features @ centroids.transpose(1, 2)), width=width)
+        if torch.equal(new, parts):
+            break
         parts = new
         index = parts[..., None].expand_as(features)
-        centroids = features.new_zeros(centroids.shape).scatter_add_(1, index, features).div_(width)
-    return parts.cpu()
+        sums = torch.zeros_like(centroids).scatter_add_(1, index, features)
+        norms = sums.norm(dim=-1)
+        centroids = sums / norms.clamp_min(1e-8)[..., None]
+        # Balanced assignments can oscillate. Keep each layer's best alignment so far.
+        score = norms.sum(dim=1)
+        best = torch.where((score > best_score)[:, None], parts, best)
+        best_score = best_score.maximum(score)
+    return best.cpu()
 
 
 def _assign(*, distance: torch.Tensor, width: int) -> torch.Tensor:
-    """Assign the (neuron, expert) pairs nearest first while the expert has room."""
+    """Prioritize neurons that lose the most alignment if denied their first choice."""
     layers, neurons, experts = distance.shape
     # Every layer's experts get their own ids, so all layers fill their experts at once.
     offsets = torch.arange(layers, device=distance.device).repeat_interleave(neurons) * experts
@@ -50,11 +60,11 @@ def _assign(*, distance: torch.Tensor, width: int) -> torch.Tensor:
     room = torch.full((layers * experts,), width, device=distance.device)
     while (free := (parts < 0).nonzero()[:, 0]).numel():
         full = room.view(layers, experts)[offsets[free] // experts] == 0
-        cost, expert = distance[free].masked_fill(full, torch.inf).min(dim=1)
-        expert += offsets[free]
-        by_cost = cost.argsort()
-        free, expert, cost = free[by_cost], expert[by_cost], cost[by_cost]
-        # Each expert accepts the nearest neurons that want it, as many as it has room for.
+        available = distance[free].masked_fill(full, torch.inf)
+        costs, choices = available.topk(min(2, experts), largest=False)
+        expert = choices[:, 0] + offsets[free]
+        order = (costs[:, -1] - costs[:, 0]).argsort(descending=True)
+        free, expert = free[order], expert[order]
         by_expert = expert.argsort(stable=True)
         counts = expert.bincount(minlength=len(room))
         rank = torch.empty_like(by_expert)

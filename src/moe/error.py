@@ -22,21 +22,42 @@ LOSS_STEPS = 1
 
 
 def log_router_error(
-    *, assignments: list[torch.Tensor], config: MoeConfig, adapters: list[Adapter] | None = None
+    *,
+    assignments: list[torch.Tensor],
+    config: MoeConfig,
+    adapters: list[Adapter] | None = None,
+    correction: bool = True,
 ) -> dict[str, Any]:
     """Log per layer the error on the held out tokens of shared + routed experts chosen by a
-    perfect router, or by the tuned adapters."""
+    perfect router, or by the tuned adapters (with or without the low-rank correction)."""
     model = load_model(config=config)
     layers = [
-        _LayerError(mlp=layer.mlp, assignment=assignment, config=config, adapter=adapter)
+        _LayerError(
+            mlp=layer.mlp,
+            assignment=assignment,
+            config=config,
+            adapter=adapter,
+            correction=correction,
+        )
         for layer, assignment, adapter in zip(
             model.model.layers, assignments, adapters or [None] * len(assignments), strict=True
         )
     ]
-    tokens, logit_error = _logit_error(model=model, layers=layers, config=config)
+    try:
+        tokens, logit_error = _logit_error(model=model, layers=layers, config=config)
+    finally:
+        for layer in layers:
+            layer.remove()
     title = "Tuned router error" if adapters else "Perfect router error"
+    if adapters and not correction:
+        title = "Router-only error"
     table = Table("Layer", *(f"k={k}" for k in active_steps(config=config)), title=title)
-    errors = [layer.error(task=None) for layer in layers]
+    layer_metrics = [layer.metrics() for layer in layers]
+    if adapters:
+        table.add_column(f"recall@{config.active_experts}")
+        errors = [[*metrics["error"], metrics["topk_recall"]] for metrics in layer_metrics]
+    else:
+        errors = [metrics["error"] for metrics in layer_metrics]
     for index, layer_errors in enumerate(errors):
         table.add_row(str(index), *(f"{error:.1%}" for error in layer_errors))
     table.add_section()
@@ -51,7 +72,6 @@ def log_router_error(
             ),
         )
     Console().print(table)
-    layer_metrics = [layer.metrics() for layer in layers]
     return {"tokens": tokens, "layers": layer_metrics, "logit_error": logit_error}
 
 
@@ -110,48 +130,63 @@ class _LayerError(MoeLayer):
         assignment: torch.Tensor,
         config: MoeConfig,
         adapter: Adapter | None,
+        correction: bool = True,
     ) -> None:
-        super().__init__(mlp=mlp, assignment=assignment, config=config, adapter=adapter)
+        super().__init__(
+            mlp=mlp, assignment=assignment, config=config, adapter=adapter if correction else None
+        )
+        # Reloading with device_map="auto" can place the layer on a different GPU.
+        self._router = adapter.to(self._down_proj.weight.device).router if adapter else None
         self._steps = active_steps(config=config)
         self._errors: dict[str, torch.Tensor] = {}
         self._norms: dict[str, float] = {}
         self._shared_contribution = 0.0
         self._contribution = 0.0
+        self._overlap = self._chosen_score = self._perfect_score = 0.0
         self._usage = torch.zeros(config.experts, dtype=torch.int64)
         self.task = ""
         # The experts per token that replace the dense output, None measures the error instead.
         self.route: int | None = None
-        self._down_proj.register_forward_hook(self._measure)
+        self._hooks.append(self._down_proj.register_forward_hook(self._measure))
 
     def _measure(  # noqa: PLR0917
         self, down_proj: torch.nn.Module, inputs: tuple[torch.Tensor], output: torch.Tensor
     ) -> torch.Tensor | None:
         activations = inputs[0][0]
-        dense = output[0].float()
-        scores = self.scores(activations=activations)
-        logits = self.adapter.router(self._inputs.float()) if self.adapter else None
-        # The perfect router picks the experts that contribute the most to this token.
-        ranking = (scores[:, :-1] if logits is None else logits).argsort(dim=1, descending=True)
+        logits = self._router(self._inputs.float()) if self._router else None
         if self.route:
+            if logits is None:
+                logits = self.scores(activations=activations)[:, :-1]
             moe = self.moe(
                 down_proj=down_proj,
                 activations=activations,
-                chosen=ranking[:, : self.route],
+                chosen=logits.topk(self.route).indices,
             )
+            self._clear_stashed()
             return moe.to(output.dtype)[None]
+        dense = output[0].float()
+        scores = self.scores(activations=activations)
+        if logits is None:
+            logits = scores[:, :-1]
         self._shared_contribution += scores[:, -1].sum().item()
         self._contribution += scores.sum().item()
-        chosen = ranking[:, : self._active].flatten()
-        self._usage += chosen.bincount(minlength=len(self._usage)).cpu()
+        chosen = logits.topk(self._active).indices
+        self._usage += chosen.flatten().bincount(minlength=len(self._usage)).cpu()
+        if self._router:
+            values, perfect = scores[:, :-1].topk(self._active)
+            self._overlap += (chosen[:, :, None] == perfect[:, None, :]).sum().item()
+            self._chosen_score += scores.gather(1, chosen).sum().item()
+            self._perfect_score += values.sum().item()
         errors = self._errors.setdefault(self.task, torch.zeros(len(self._steps)))
         for index, active in enumerate(self._steps):
             moe = self.moe(
                 down_proj=down_proj,
                 activations=activations,
-                chosen=ranking[:, :active],
+                chosen=logits.topk(active).indices,
             )
             errors[index] += (dense - moe).square().sum().item()
         self._norms[self.task] = self._norms.get(self.task, 0.0) + dense.square().sum().item()
+        self._clear_stashed()
         return None
 
     def error(self, *, task: str | None) -> list[float]:
@@ -159,12 +194,16 @@ class _LayerError(MoeLayer):
         tasks = [task] if task else list(self._errors)
         errors = torch.stack([self._errors[name] for name in tasks]).sum(dim=0)
         norm = sum(self._norms[name] for name in tasks)
-        return (errors / norm).sqrt().tolist()
+        return (errors / max(norm, 1e-8)).sqrt().tolist()
 
     def metrics(self) -> dict[str, Any]:
-        return {
+        result: dict[str, Any] = {
             "error": self.error(task=None),
             "task_error": {task: self.error(task=task) for task in self._errors},
-            "shared_share": self._shared_contribution / self._contribution,
+            "shared_share": self._shared_contribution / max(self._contribution, 1e-8),
             "expert_usage": self._usage.tolist(),
         }
+        if self._router:
+            result["topk_recall"] = self._overlap / self._usage.sum().item()
+            result["score_recall"] = self._chosen_score / max(self._perfect_score, 1e-8)
+        return result

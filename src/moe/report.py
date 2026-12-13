@@ -22,7 +22,12 @@ def load_experts(*, config: MoeConfig) -> list[torch.Tensor]:
     if not (path := max(runs, key=lambda path: path.parent.name, default=None)):
         sys.exit("--resume-experts found no experts")
     logger.info(f"experts: {path}")
-    return list(torch.load(path).long())
+    assignments = list(torch.load(path).long())
+    for layer in assignments:
+        counts = layer[layer >= 0].bincount()
+        if len(counts) != config.experts or (counts != config.expert_width).any():
+            sys.exit("saved experts do not match experts and expert_width; use --resume")
+    return assignments
 
 
 def save_adapters(*, adapters: list[Adapter], config: MoeConfig) -> None:
@@ -31,7 +36,11 @@ def save_adapters(*, adapters: list[Adapter], config: MoeConfig) -> None:
 
 
 def save_metrics(
-    *, router_error: dict[str, Any], tuned_error: dict[str, Any], config: MoeConfig
+    *,
+    router_error: dict[str, Any],
+    router_only_error: dict[str, Any],
+    tuned_error: dict[str, Any],
+    config: MoeConfig,
 ) -> None:
     """Save the run's commit, config and per layer metrics to compare runs later."""
     metrics = {
@@ -41,6 +50,10 @@ def save_metrics(
         "tokens": router_error["tokens"],
         "layers": router_error["layers"],
         "logit_error": router_error["logit_error"],
+        "router_only": {
+            "layers": router_only_error["layers"],
+            "logit_error": router_only_error["logit_error"],
+        },
         "tuned": {"layers": tuned_error["layers"], "logit_error": tuned_error["logit_error"]},
     }
     (config.log / "moe.json").write_text(json.dumps(metrics, indent=2, default=str))

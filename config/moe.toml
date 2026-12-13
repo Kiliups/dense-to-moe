@@ -2,13 +2,13 @@ model = "Qwen/Qwen3.8-27B"
 context = 163840
 kv = "fp8_e4m3"
 min_p = 0.0
-# The 17408 neurons per layer not in an expert are shared: 17408 - 96 * 128 = 5120.
-experts = 96
-expert_width = 128
-active_experts = 6
+# The 17408 neurons per layer not in an expert are shared: 17408 - 64 * 192 = 5120.
+experts = 64
+expert_width = 192
+active_experts = 4
 calibration_tokens = 1_000_000
 error_tokens = 256_000
-router_epochs = 2
+router_epochs = 4
 layer_epochs = 2
 
 [samples]
