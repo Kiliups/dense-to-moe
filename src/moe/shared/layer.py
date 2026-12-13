@@ -41,7 +41,12 @@ class MoeLayer:
         self._active = config.active_experts
         self.adapter = adapter
         self._inputs = torch.empty(0)  # the MLP input of the current tokens, which routes them
-        mlp.register_forward_pre_hook(self._stash)
+        self._hooks = [mlp.register_forward_pre_hook(self._stash)]
+
+    def remove(self) -> None:
+        """Remove the hooks, so the layer stops acting on the model."""
+        for hook in self._hooks:
+            hook.remove()
 
     def _stash(self, _: torch.nn.Module, inputs: tuple[torch.Tensor]) -> None:  # noqa: PLR0917
         self._inputs = inputs[0][0]
