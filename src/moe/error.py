@@ -8,33 +8,30 @@ from rich.progress import Progress
 from rich.table import Table
 from transformers import DynamicCache, PreTrainedModel
 
-from moe.shared import CHUNK, Adapter, MoeLayer, calibration_samples, load_model, route
+from moe.shared import CHUNK, Adapter, MoeLayer, calibration_samples, route
 from shared import MoeConfig
+from utils.log import logger
 
 # Dense tokens per position kept for the KL, the rest of their probability counts as one token.
 TOP_TOKENS = 64
 PART = 512  # positions whose float logits are compared at once, so they fit in memory
 
 
-def log_router_error(
+def log_error(  # noqa: PLR0913
     *,
+    model: PreTrainedModel,
     assignments: list[torch.Tensor],
     config: MoeConfig,
+    errors: dict[str, dict[str, Any]],
+    step: str,
     adapters: list[Adapter] | None = None,
-    correction: bool = True,
-) -> dict[str, Any]:
-    """Log per layer the error on the held out tokens of shared + routed experts chosen by a
-    perfect router, or by the tuned adapters (with or without the low-rank correction), and the
-    KL of the logits from dense."""
-    model = load_model(config=config)
+) -> None:
+    """Add the step's column to errors and log them all: per layer the error on the held out
+    tokens of shared + routed experts chosen by a perfect router, or by the tuned adapters, and
+    the KL of the logits from dense."""
+    logger.info(f"{step} error")
     layers = [
-        _LayerError(
-            mlp=layer.mlp,
-            assignment=assignment,
-            config=config,
-            adapter=adapter,
-            correction=correction,
-        )
+        _LayerError(mlp=layer.mlp, assignment=assignment, config=config, adapter=adapter)
         for layer, assignment, adapter in zip(
             model.model.layers, assignments, adapters or [None] * len(assignments), strict=True
         )
@@ -45,25 +42,28 @@ def log_router_error(
     finally:
         for layer in layers:
             layer.remove()
-    title = "Tuned router error" if adapters else "Perfect router error"
-    if adapters and not correction:
-        title = "Router-only error"
-    columns = ["error", "topk_recall", "score_recall"] if adapters else ["error"]
-    table = Table("Layer", f"k={config.active_experts}", *columns[1:], title=title)
-    layer_metrics = [layer.metrics() for layer in layers]
-    rows = [[metrics[column] for column in columns] for metrics in layer_metrics]
-    for index, row in enumerate(rows):
-        table.add_row(str(index), *(f"{value:.1%}" for value in row))
-    table.add_section()
-    table.add_row("mean", *(f"{value:.1%}" for value in torch.tensor(rows).mean(dim=0)))
-    table.add_section()
-    table.add_row("KL", f"{logit_error['kl']:.3f}")
-    table.add_row("same top", f"{logit_error['same']:.1%}")
-    Console().print(table)
     tokens: dict[str, int] = {}
     for task, sample in samples:
         tokens[task] = tokens.get(task, 0) + len(sample)
-    return {"tokens": tokens, "layers": layer_metrics, "logit_error": logit_error}
+    layer_metrics = [layer.metrics() for layer in layers]
+    errors[step] = {"tokens": tokens, "layers": layer_metrics, "logit_error": logit_error}
+    _log_errors(errors=errors, config=config)
+
+
+def _log_errors(*, errors: dict[str, dict[str, Any]], config: MoeConfig) -> None:
+    """Log one column per step: the error per layer, then its mean and the logit error."""
+    table = Table("Layer", *errors, title=f"Error, k={config.active_experts}")
+    rows = torch.tensor(
+        [[layer["error"] for layer in step["layers"]] for step in errors.values()]
+    ).T
+    for index, row in enumerate(rows):
+        table.add_row(str(index), *(f"{value:.1%}" for value in row))
+    table.add_section()
+    table.add_row("mean", *(f"{value:.1%}" for value in rows.mean(dim=0)))
+    table.add_section()
+    table.add_row("KL", *(f"{step['logit_error']['kl']:.3f}" for step in errors.values()))
+    table.add_row("same top", *(f"{step['logit_error']['same']:.1%}" for step in errors.values()))
+    Console().print(table)
 
 
 def _logit_error(
@@ -130,14 +130,10 @@ class _LayerError(MoeLayer):
         assignment: torch.Tensor,
         config: MoeConfig,
         adapter: Adapter | None,
-        correction: bool = True,
     ) -> None:
-        super().__init__(
-            mlp=mlp, assignment=assignment, config=config, adapter=adapter if correction else None
-        )
+        super().__init__(mlp=mlp, assignment=assignment, config=config, adapter=adapter)
         device = self._down_proj.weight.device
-        # Reloading with device_map="auto" can place the layer on a different GPU.
-        self._router = adapter.to(device).router if adapter else None
+        self._router = adapter.router if adapter else None
         # On the GPU, so measuring never waits for it.
         self._error = torch.zeros((), device=device)
         self._norm = torch.zeros((), device=device)

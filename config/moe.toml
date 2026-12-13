@@ -8,7 +8,7 @@ expert_width = 192
 active_experts = 4
 calibration_tokens = 1_000_000
 error_tokens = 256_000
-router_epochs = 4
+router_epochs = 6
 layer_epochs = 4
 distill_epochs = 2
 # GSQ's default epochs, and fewer sequences of 4096 tokens per step than its 64, since

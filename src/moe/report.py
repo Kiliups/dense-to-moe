@@ -35,24 +35,15 @@ def save_adapters(*, adapters: list[Adapter], config: MoeConfig) -> None:
     torch.save([adapter.state_dict() for adapter in adapters], config.data / "adapters.pt")
 
 
-def save_metrics(
-    *,
-    router_error: dict[str, Any],
-    router_only_error: dict[str, Any],
-    tuned_error: dict[str, Any],
-    config: MoeConfig,
-) -> None:
-    """Save the run's commit, config and per layer metrics to compare runs later."""
+def save_metrics(*, errors: dict[str, dict[str, Any]], config: MoeConfig) -> None:
+    """Save the run's commit, config and per step and layer metrics to compare runs later."""
     metrics = {
         "commit": os.environ["COMMIT"],
         "config": asdict(config),
-        "tokens": router_error["tokens"],
-        "layers": router_error["layers"],
-        "logit_error": router_error["logit_error"],
-        "router_only": {
-            "layers": router_only_error["layers"],
-            "logit_error": router_only_error["logit_error"],
+        "tokens": errors["perfect router"]["tokens"],
+        "steps": {
+            step: {"layers": error["layers"], "logit_error": error["logit_error"]}
+            for step, error in errors.items()
         },
-        "tuned": {"layers": tuned_error["layers"], "logit_error": tuned_error["logit_error"]},
     }
     (config.log / "moe.json").write_text(json.dumps(metrics, indent=2, default=str))
