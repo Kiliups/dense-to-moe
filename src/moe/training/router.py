@@ -59,22 +59,26 @@ class RouterTrainer(MoeLayer):
     ) -> torch.Tensor | None:
         activations = inputs[0][0]
         scores = self.scores(activations=activations)[:, :-1]
-        _, perfect = route(scores=scores, active=self._active, weighted=False)
-        weights = torch.empty_like(scores)
         # Learn every expert's contribution relative to the token's top expert.
         relative = scores / scores.amax(dim=1, keepdim=True).clamp_min(1e-8)
+        reference = output[0].float()
+        passed = torch.empty_like(reference)
         # Several steps per forward pass, on shuffled batches, since its tokens follow each other.
         for batch in torch.randperm(len(scores), device=scores.device).split(BATCH_TOKENS):
+            expected = reference[batch]
             with torch.enable_grad():
                 logits = self.tuned.router(self._inputs[batch].float())
-                torch.nn.functional.mse_loss(logits, relative[batch]).backward()
-            _, weights[batch] = route(scores=logits.detach(), active=self._active)
+                # Top-k has no gradient, so the chosen experts' weights learn from the output.
+                _, weights = route(scores=logits, active=self._active)
+                moe = self.moe(down_proj=down_proj, activations=activations[batch], weights=weights)
+                error, norm = (expected - moe).square().sum(), expected.square().sum()
+                choice = torch.nn.functional.mse_loss(logits, relative[batch])
+                (choice + error / norm.clamp_min(1e-8)).backward()
+            self._error = self._error + error.detach()
+            self._norm = self._norm + norm
+            passed[batch] = moe.detach()
             self._optimizer.step()
             self._optimizer.zero_grad()
             self._schedule.step()
         self._clear_stashed()
-        reference = self.moe(down_proj=down_proj, activations=activations, weights=perfect)
-        moe = self.moe(down_proj=down_proj, activations=activations, weights=weights)
-        self._error = self._error + (reference - moe).square().sum()
-        self._norm = self._norm + reference.square().sum()
-        return moe.to(output.dtype)[None] if self.moe_input else None
+        return passed.to(output.dtype)[None] if self.moe_input else None
