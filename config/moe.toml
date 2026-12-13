@@ -11,6 +11,14 @@ error_tokens = 256_000
 router_epochs = 4
 layer_epochs = 4
 distill_epochs = 1
+# GSQ's default epochs, and fewer sequences of 4096 tokens per step than its 64, since
+# calibration_tokens make only about 244.
+quant_epochs = 10
+quant_batch_size = 16
+# GSQ quantizes at every width, RCO's 2 to 8 that vLLM runs, then RCO picks one per tensor group so
+# that the quantized weights average quant_target_bits. A single width skips RCO.
+quant_bits = [2, 3, 4, 5, 6, 7, 8]
+quant_target_bits = 4.0
 
 [samples]
 swe_rebench_v2 = 4

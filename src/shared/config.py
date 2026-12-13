@@ -56,12 +56,20 @@ class MoeConfig(TaskConfig):
     router_epochs: int
     layer_epochs: int
     distill_epochs: int
+    quant_epochs: int  # of GSQ per layer, 0 skips quantizing the MoE
+    quant_batch_size: int  # calibration sequences per GSQ step
+    quant_bits: list[int]  # GSQ's widths, of which RCO picks one per tensor group if several
+    quant_target_bits: float  # RCO's average width of the quantized weights
 
     def __post_init__(self) -> None:
         if self.expert_width <= 0:
             raise ValueError("expert_width must be positive")
         if not 1 <= self.active_experts <= self.experts:
             raise ValueError("active_experts must be between 1 and experts")
+        if len(self.quant_bits) > 1 and not (
+            min(self.quant_bits) < self.quant_target_bits < max(self.quant_bits)
+        ):
+            raise ValueError("quant_target_bits must lie between the quant_bits")
 
 
 def load_config[T: Config](*, config: type[T]) -> T:

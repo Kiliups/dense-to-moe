@@ -6,6 +6,7 @@ from transformers import AutoConfig, AutoModelForCausalLM
 from moe.calibration import Calibration
 from moe.cluster import cluster
 from moe.error import log_router_error
+from moe.quant import quantize
 from moe.replay import replay
 from moe.report import load_experts, save_adapters, save_experts, save_metrics
 from moe.shared import calibration_log
@@ -50,6 +51,9 @@ def main() -> None:
         tuned_error=tuned_error,
         config=config,
     )
+    if config.quant_epochs > 0:
+        logger.info("quantizing")
+        quantize(assignments=assignments, adapters=adapters, config=config)
 
 
 def _log_active_parameters(*, config: MoeConfig) -> None:
