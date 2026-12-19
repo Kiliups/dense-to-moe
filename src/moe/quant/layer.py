@@ -48,6 +48,8 @@ class Routing:
         with torch.no_grad():
             _, weights = route(scores=self._router(self._inputs.float()), active=self._active)
             weights = weights.to(inputs[0].dtype)
+        # Each layer's last input would otherwise stay on the GPU after GSQ moves on.
+        self._inputs = torch.empty(0)
         width = self._experts * self._width
         routed, shared = inputs[0][..., :width], inputs[0][..., width:]
         routed = routed.unflatten(-1, (self._experts, self._width)) * weights[..., None]

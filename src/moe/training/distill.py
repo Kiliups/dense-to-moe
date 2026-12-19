@@ -79,8 +79,10 @@ def distill(
     dense = _dense_top(model=model, windows=windows)
     layers = routed_layers(model=model, assignments=assignments, adapters=adapters, config=config)
     trained = [p.requires_grad_() for adapter in adapters for p in adapter.correction_parameters()]
-    # Fused, since the default foreach copies every parameter at once.
-    optimizer = torch.optim.AdamW(trained, lr=LEARNING_RATE, weight_decay=0.0, fused=True)
+    # The optimizer steps copies on the CPU, since its moments don't fit on an H100 beside the
+    # model. Fused, since the default foreach copies every parameter at once.
+    copies = [p.detach().cpu().pin_memory() for p in trained]
+    optimizer = torch.optim.AdamW(copies, lr=LEARNING_RATE, weight_decay=0.0, fused=True)
     schedule = torch.optim.lr_scheduler.LinearLR(
         optimizer,
         start_factor=1.0,
@@ -117,9 +119,14 @@ def distill(
                     )
                     (loss / window.numel()).backward()
                     torch.nn.utils.clip_grad_norm_(trained, MAX_GRAD_NORM)
+                    for p, copy in zip(trained, copies, strict=True):
+                        copy.grad = p.grad.cpu()
+                        p.grad = None
                     optimizer.step()
                     optimizer.zero_grad()
                     schedule.step()
+                    for p, copy in zip(trained, copies, strict=True):
+                        p.detach().copy_(copy)
                     divergence += loss.item()
                     progress.update(bar, advance=window.numel())
                 logger.info(
