@@ -91,7 +91,7 @@ def tune_mtp(
                 trainer.dense = False
             layer(inputs, position_embeddings=embeddings, attention_mask=mask)
 
-    profile = LayerProfile(mlp=layer.mlp)
+    profile = LayerProfile(mlp=layer.mlp, reconstruction=config.reconstruction_routing)
     replay()
     (assignment,) = cluster(layers=[profile.finish()], config=config)
     router = RouterTrainer(layer=layer, assignment=assignment, config=config, samples=samples)

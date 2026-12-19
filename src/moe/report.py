@@ -16,11 +16,18 @@ def save_experts(*, assignments: list[torch.Tensor], config: MoeConfig) -> None:
     torch.save(torch.stack(assignments).short(), config.log / "experts.pt")
 
 
-def load_experts(*, config: MoeConfig) -> list[torch.Tensor]:
+def load_experts(*, config: MoeConfig) -> list[torch.Tensor] | None:
     """Load the experts of the latest run of any GPU that saved them."""
     runs = config.log.parents[1].glob("*/*/experts.pt")
     if not (path := max(runs, key=lambda path: path.parent.name, default=None)):
         sys.exit("--resume-experts found no experts")
+    # An older split may have used today's validation or test conversations for clustering.
+    previous = path.with_name("splits.json")
+    if not previous.exists() or previous.read_bytes() != (config.log / "splits.json").read_bytes():
+        logger.warning(
+            "Saved experts have a different or unknown split or routing mode. Replaying."
+        )
+        return None
     logger.info(f"experts: {path}")
     assignments = list(torch.load(path).long())
     for layer in assignments:

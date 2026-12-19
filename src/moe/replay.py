@@ -3,6 +3,7 @@ from typing import cast
 import torch
 
 from moe.shared import CHUNK, calibration_samples, feed, load_model
+from moe.shared.layer import alignment
 from shared import MoeConfig
 from utils import SEED
 
@@ -11,18 +12,20 @@ def replay(*, config: MoeConfig) -> list[tuple[torch.Tensor, torch.Tensor]]:
     """Return per layer the CHUNK x neurons sketch of the centered contributions and each
     neuron's sum of the square roots of its contributions."""
     model = load_model(config=config)
-    layers = [LayerProfile(mlp=layer.mlp) for layer in model.model.layers]
+    layers = [
+        LayerProfile(mlp=layer.mlp, reconstruction=config.reconstruction_routing)
+        for layer in model.model.layers
+    ]
     feed(model=model, samples=calibration_samples(config=config), description="replaying")
     return [layer.finish() for layer in layers]
 
 
 class LayerProfile:
-    """Collects of each neuron's contributions |a|·‖w‖ per token CHUNK sums with random ±1
-    signs, whose dot products estimate those of the contributions themselves, which would not fit
-    in memory, and the sum of their square roots."""
+    """Sketch signed output alignment for clustering and magnitude for shared selection."""
 
-    def __init__(self, *, mlp: torch.nn.Module) -> None:
+    def __init__(self, *, mlp: torch.nn.Module, reconstruction: bool) -> None:
         down_proj = cast("torch.nn.Linear", mlp.down_proj)
+        self._reconstruction = reconstruction
         self._weight_norms = down_proj.weight.float().norm(dim=0)
         # A contribution x on a share p of the tokens adds up to p·√x, so the most shared neurons
         # contribute on many tokens, not only much.
@@ -30,11 +33,17 @@ class LayerProfile:
         self._sketch = self._weight_norms.new_zeros(CHUNK, len(self._weight_norms))
         self._signs = self._weight_norms.new_zeros(CHUNK)
         self._generator = torch.Generator(self._weight_norms.device).manual_seed(SEED)
-        self._hook = down_proj.register_forward_pre_hook(self._contribute)
+        self._hook = down_proj.register_forward_hook(self._contribute)
 
-    def _contribute(self, _: torch.nn.Module, inputs: tuple[torch.Tensor]) -> None:  # noqa: PLR0917
+    def _contribute(  # noqa: PLR0917
+        self, down: torch.nn.Linear, inputs: tuple[torch.Tensor], output: torch.Tensor
+    ) -> None:
         contributions = inputs[0][0].float().abs() * self._weight_norms
         self._roots += contributions.sqrt().sum(dim=0)
+        if self._reconstruction:
+            contributions = alignment(
+                activations=inputs[0][0], weight=down.weight, target=output[0]
+            )
         bits = torch.randint(
             2,
             (CHUNK, len(contributions)),

@@ -52,16 +52,29 @@ class MoeConfig(TaskConfig):
     expert_width: int
     active_experts: int
     calibration_tokens: int
+    validation_tokens: int
     error_tokens: int
     router_epochs: int
     layer_epochs: int
     distill_epochs: int
+    distill_patience: int
+    distill_prefix: int
+    top1_weight: float
+    margin_weight: float
+    reconstruction_routing: bool
+    calibration_run: str | None = None
     quant_epochs: int  # of GSQ per layer, 0 skips quantizing the MoE
     quant_batch_size: int  # calibration sequences per GSQ step
     quant_bits: list[int]  # GSQ's widths, of which RCO picks one per tensor group if several
     quant_target_bits: float  # RCO's average width of the quantized weights
 
     def __post_init__(self) -> None:
+        if min(self.calibration_tokens, self.validation_tokens, self.error_tokens) <= 0:
+            raise ValueError("training, validation and evaluation need positive token budgets")
+        if self.distill_patience < 1 or self.distill_prefix < 0:
+            raise ValueError("distill_patience must be positive and distill_prefix nonnegative")
+        if min(self.top1_weight, self.margin_weight) < 0:
+            raise ValueError("loss weights must be nonnegative")
         if self.expert_width <= 0:
             raise ValueError("expert_width must be positive")
         if not 1 <= self.active_experts <= self.experts:

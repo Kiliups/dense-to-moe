@@ -42,7 +42,7 @@ def quantize(
     if config.expert_width % GROUP_SIZE:
         sys.exit(f"expert_width must be a multiple of the quantization's {GROUP_SIZE}")
     directory = config.data / "gsq"
-    held_out = calibration_samples(config=config, held_out=True)
+    held_out = calibration_samples(config=config, split="validation")
     length = DataConfig().max_length
     train, validation = (
         DataLoader(_sequences(samples=samples, length=length), batch_size=config.quant_batch_size)

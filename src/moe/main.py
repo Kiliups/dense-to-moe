@@ -13,7 +13,7 @@ from moe.mtp import tune_mtp
 from moe.quant.quantize import quantize
 from moe.replay import replay
 from moe.report import load_experts, save_adapters, save_experts, save_metrics
-from moe.shared import calibration_log, load_model
+from moe.shared import calibration_samples, load_model
 from moe.training import tune
 from shared import MoeConfig, load_config
 from utils.log import logger
@@ -25,13 +25,11 @@ def main() -> None:
     # --resume replays the latest calibration of any GPU, --resume-experts also takes the latest
     # experts of any GPU instead of the replay and the clustering.
     experts = "--resume-experts" in sys.argv
-    if "--resume" not in sys.argv and not experts:
+    if not config.calibration_run and "--resume" not in sys.argv and not experts:
         Calibration(config=config).execute()
-    elif not calibration_log(config=config):
-        sys.exit("--resume found no calibration")
-    if experts:
-        assignments = load_experts(config=config)
-    else:
+    calibration_samples(config=config)  # freeze the split before loading or building experts
+    assignments = load_experts(config=config) if experts else None
+    if assignments is None:
         logger.info("replay")
         profiles = replay(config=config)
         logger.info("clustering")

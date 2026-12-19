@@ -6,13 +6,22 @@ min_p = 0.0
 experts = 64
 expert_width = 192
 active_experts = 4
-calibration_tokens = 1_000_000
-error_tokens = 256_000
+# Pin a previous calibration by its run directory name for reproducible comparisons.
+# calibration_run = "2026-12-13T13-46-40"
+calibration_tokens = 5_000_000
+validation_tokens = 98_304
+error_tokens = 524_288
 router_epochs = 6
-layer_epochs = 4
-distill_epochs = 2
-# GSQ's default epochs, and fewer sequences of 4096 tokens per step than its 64, since
-# calibration_tokens make only about 244.
+layer_epochs = 6
+distill_epochs = 6
+distill_patience = 2
+# Each 2048-token target can see up to this many preceding tokens.
+distill_prefix = 2048
+top1_weight = 0.1
+margin_weight = 0.1
+reconstruction_routing = true
+# With quant_epochs = 0, try moving one active expert per layer between the least
+# and most sensitive blocks. vLLM export requires a uniform k.
 quant_epochs = 10
 quant_batch_size = 16
 # GSQ quantizes at every width, RCO's 2 to 8 that vLLM runs, then RCO picks one per tensor group so
@@ -21,8 +30,8 @@ quant_bits = [2, 3, 4, 5, 6, 7, 8]
 quant_target_bits = 4.0
 
 [samples]
-swe_rebench_v2 = 4
-facet_terminal = 8
+swe_rebench_v2 = 32
+facet_terminal = 64
 open_science = 256
 
 [v100]

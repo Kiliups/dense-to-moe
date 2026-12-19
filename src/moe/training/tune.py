@@ -1,3 +1,4 @@
+import json
 from collections.abc import Callable
 from functools import partial
 from itertools import batched
@@ -6,8 +7,10 @@ from statistics import fmean
 import torch
 from transformers import PreTrainedModel
 
+from moe.error import evaluate
 from moe.shared import Adapter, calibration_samples, feed
-from moe.training.distill import distill
+from moe.shared.layer import RANK
+from moe.training.distill import WINDOW, distill
 from moe.training.layer import LayerTrainer
 from moe.training.router import RouterTrainer
 from shared import MoeConfig
@@ -34,6 +37,13 @@ def tune(
     adapters = _tune_routers(model=model, pairs=pairs, samples=samples, config=config)
     measure(step="trained router", adapters=adapters)
     if config.layer_epochs > 0:
+        _allocate(
+            model=model,
+            assignments=assignments,
+            config=config,
+            adapters=adapters,
+            block_layers=block_layers,
+        )
         _tune_layers(
             model=model,
             pairs=pairs,
@@ -52,7 +62,65 @@ def tune(
             config=config,
         )
         measure(step="distillation", adapters=adapters)
+        _compare_context(model=model, assignments=assignments, config=config, adapters=adapters)
     return adapters
+
+
+def _allocate(
+    *,
+    model: PreTrainedModel,
+    assignments: list[torch.Tensor],
+    config: MoeConfig,
+    adapters: list[Adapter],
+    block_layers: int,
+) -> None:
+    """Rank blocks by validation agreement recovered per restored layer at uniform k."""
+    validate = partial(
+        evaluate,
+        model=model,
+        assignments=assignments,
+        config=config,
+        adapters=adapters,
+        samples=calibration_samples(config=config, split="validation"),
+    )
+    baseline = validate()["same"]
+    gains = {}
+    for start in range(0, len(adapters), block_layers):
+        block = range(start, min(start + block_layers, len(adapters)))
+        same = validate(restore=block)["same"]
+        gains[block] = (same - baseline) / len(block)
+        logger.info(
+            "dense layers %d-%d: same top %.2f%% (%+.2f pp)",
+            start,
+            block[-1],
+            100 * same,
+            100 * (same - baseline),
+        )
+    # Transfer equal capacity from the least sensitive block to the most sensitive one.
+    low, high = min(gains, key=gains.__getitem__), max(gains, key=gains.__getitem__)
+    if gains[high] > max(0, gains[low]):
+        for donor, recipient in zip(low, high, strict=False):
+            adapters[donor].set_rank(rank=RANK - RANK // 4)
+            adapters[recipient].set_rank(rank=RANK + RANK // 4)
+            # vLLM exports a single global k. Variable k is a training-only experiment.
+            if not config.quant_epochs and 1 < config.active_experts < config.experts:
+                adapters[donor].active = config.active_experts - 1
+                adapters[recipient].active = config.active_experts + 1
+        if any(a.active for a in adapters):
+            candidate = validate()["same"]
+            logger.info(
+                "variable k validation same top %.2f%% vs %.2f%%", 100 * candidate, 100 * baseline
+            )
+            if candidate <= baseline:
+                for adapter in adapters:
+                    adapter.active = None
+    allocation = {
+        "baseline": baseline,
+        "gain_per_layer": {f"{b.start}-{b[-1]}": gain for b, gain in gains.items()},
+        "active_experts": [a.active or config.active_experts for a in adapters],
+        "rank": [a.down.out_features for a in adapters],
+    }
+    (config.log / "sensitivity.json").write_text(json.dumps(allocation, indent=2))
 
 
 def _tune_routers(
@@ -68,8 +136,6 @@ def _tune_routers(
     ]
     try:
         for epoch in range(1, config.router_epochs + 1):
-            for router in routers:
-                router.moe_input = epoch > 1
             feed(model=model, samples=samples, description="tuning the router")
             mean = fmean(router.epoch_error() for router in routers)
             logger.info(f"router epoch {epoch}/{config.router_epochs}: router error {mean:.1%}")
@@ -127,3 +193,42 @@ def _tune_layers(  # noqa: PLR0913
 def _set_dense(*, layers: list[LayerTrainer], dense: bool) -> None:
     for layer in layers:
         layer.dense = dense
+
+
+def _compare_context(
+    *,
+    model: PreTrainedModel,
+    assignments: list[torch.Tensor],
+    config: MoeConfig,
+    adapters: list[Adapter],
+) -> None:
+    """Compare cache resets on exactly the same positions from train and test."""
+    compare = partial(
+        evaluate, model=model, assignments=assignments, config=config, adapters=adapters
+    )
+    results = {}
+    for split in ("train", "test"):
+        remaining = config.validation_tokens
+        samples = []
+        for task, tokens in calibration_samples(config=config, split=split):
+            samples.append((task, tokens[:remaining]))
+            remaining -= len(samples[-1][1])
+            if not remaining:
+                break
+        windows = [
+            (task, tokens[i : i + WINDOW])
+            for task, tokens in samples
+            for i in range(0, len(tokens), WINDOW)
+        ]
+        for mode, inputs in (("full", samples), ("reset", windows)):
+            metrics = compare(samples=inputs)
+            results[f"{split}_{mode}"] = metrics
+            logger.info(
+                "%s %s: %d tokens, KL %.3f, same top %.2f%%",
+                split,
+                mode,
+                metrics["tokens"],
+                metrics["kl"],
+                metrics["same"] * 100,
+            )
+    (config.log / "context.json").write_text(json.dumps(results, indent=2))
