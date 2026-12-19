@@ -6,6 +6,7 @@ from typing import Any, ClassVar
 from huggingface_hub import hf_hub_download
 from inspect_ai import Task, task_with
 from inspect_ai.dataset import FieldSpec, hf_dataset
+from inspect_harbor._harbor.hub import HubClient
 from inspect_harbor._harbor.task import harbor
 
 from shared import MoeConfig, Phase, TaskRunner
@@ -27,6 +28,7 @@ class Calibration(TaskRunner[MoeConfig]):
         return [Phase(tasks=[self._swe_rebench_v2, self._facet_terminal, self._open_science])]
 
     def _swe_rebench_v2(self) -> Task:
+        HubClient.retry_attempts = 6  # Retry individual requests without serializing downloads.
         return task_with(
             harbor(package_name="ibragim-badertdinov/swe-rebench-v2.1-rl", n_tasks=100),
             name="swe_rebench_v2",
