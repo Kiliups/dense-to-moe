@@ -29,14 +29,14 @@ def main() -> None:
         Calibration(config=config).execute()
     calibration_samples(config=config)  # freeze the split before loading or building experts
     assignments = load_experts(config=config) if experts else None
+    model = load_model(config=config)
     if assignments is None:
         logger.info("replay")
-        profiles = replay(config=config)
+        profiles = replay(model=model, config=config)
         logger.info("clustering")
         assignments = cluster(layers=profiles, config=config)
         del profiles
     save_experts(assignments=assignments, config=config)
-    model = load_model(config=config)
     errors: dict[str, dict[str, Any]] = {}
     measure = partial(log_error, model=model, assignments=assignments, config=config, errors=errors)
     measure(step="perfect router")
@@ -44,11 +44,10 @@ def main() -> None:
     adapters = tune(model=model, assignments=assignments, config=config, measure=measure)
     save_adapters(adapters=adapters, config=config)
     save_metrics(errors=errors, config=config)
-    # The later steps load their own models, so this one has to leave the GPU first.
-    del model, measure
     if config.quant_epochs > 0:
         logger.info("tuning MTP")
-        mtp = tune_mtp(assignments=assignments, adapters=adapters, config=config)
+        mtp = tune_mtp(model=model, assignments=assignments, adapters=adapters, config=config)
+        del model, measure  # GSQ loads and modifies its own layers.
         logger.info("quantizing")
         quantize(assignments=assignments, adapters=adapters, config=config)
         logger.info("exporting to vLLM")

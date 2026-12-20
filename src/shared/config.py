@@ -1,4 +1,5 @@
 import os
+import subprocess
 import tomllib
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -48,6 +49,7 @@ class BenchmarkConfig(TaskConfig):
 
 @dataclass(kw_only=True)
 class MoeConfig(TaskConfig):
+    nfs: bool = False
     experts: int
     expert_width: int
     active_experts: int
@@ -85,6 +87,10 @@ class MoeConfig(TaskConfig):
             raise ValueError("quant_target_bits must lie between the quant_bits")
 
 
+def filesystem(*, path: Path) -> str:
+    return subprocess.check_output(["stat", "-f", "-c", "%T", path], text=True).strip()  # noqa: S607
+
+
 def load_config[T: Config](*, config: type[T]) -> T:
     name = config.__name__.removesuffix("Config").lower()
     values = tomllib.loads((CONFIG_DIR / f"{name}.toml").read_text())
@@ -99,15 +105,20 @@ def load_config[T: Config](*, config: type[T]) -> T:
     log_to(path=log / "console.log")
     logger.info("commit: %s", os.environ["COMMIT"])
     values = {**shared, **values.get(gpu.value, {})}
-    values["model"] = _resolve_model(model=values["model"], storage=storage)
+    if config is MoeConfig:
+        values["nfs"] = filesystem(path=storage) in {"nfs", "nfs4"}
+    values["model"] = _resolve_model(
+        model=values["model"], storage=storage, nfs=values.get("nfs", False)
+    )
     loaded = config(**values, gpu=gpu, log=log, data=data)
     print_config(config=loaded)
     return loaded
 
 
-def _resolve_model(*, model: str, storage: Path) -> str:
+def _resolve_model(*, model: str, storage: Path, nfs: bool = False) -> str:
     pipeline = storage / "data" / "moe" / model / "model"
     for path in (ROOT / Path(model).expanduser(), pipeline):
         if path.is_dir():
             return str(path)
-    return snapshot_download(model)
+    # One sequential shard writer on NFS. Xet still fetches ranges in parallel.
+    return snapshot_download(model, max_workers=1) if nfs else snapshot_download(model)

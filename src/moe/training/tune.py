@@ -10,6 +10,7 @@ from transformers import PreTrainedModel
 from moe.error import evaluate
 from moe.shared import Adapter, calibration_samples, feed
 from moe.shared.layer import RANK
+from moe.shared.storage import work_dir
 from moe.training.distill import WINDOW, distill
 from moe.training.layer import LayerTrainer
 from moe.training.router import RouterTrainer
@@ -54,13 +55,16 @@ def tune(
         )
         measure(step="layer correction", adapters=adapters)
     if config.distill_epochs > 0:
-        distill(
-            model=model,
-            assignments=assignments,
-            adapters=adapters,
-            samples=samples,
-            config=config,
-        )
+        size = sum(p.nbytes for adapter in adapters for p in adapter.parameters())
+        with work_dir(config=config, destination=config.data, required=size) as work:
+            distill(
+                model=model,
+                assignments=assignments,
+                adapters=adapters,
+                samples=samples,
+                config=config,
+                checkpoint_path=work / "best_distillation.pt",
+            )
         measure(step="distillation", adapters=adapters)
         _compare_context(model=model, assignments=assignments, config=config, adapters=adapters)
     return adapters

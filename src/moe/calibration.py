@@ -1,7 +1,6 @@
 import re
 import zipfile
 from pathlib import Path
-from typing import Any, ClassVar
 
 from huggingface_hub import hf_hub_download
 from inspect_ai import Task, task_with
@@ -15,14 +14,15 @@ FACET_DIR = Path.home() / ".cache" / "facet"
 
 
 class Calibration(TaskRunner[MoeConfig]):
-    # The replay needs the exact token ids of every model call.
-    _eval_args: ClassVar[dict[str, Any]] = {
-        "log_model_api": True,
-        "extra_body": {"return_token_ids": True},
-    }
-
     def __init__(self, *, config: MoeConfig) -> None:
         self._config = config
+        self._eval_args = {
+            # The replay needs the exact token ids of every model call.
+            "log_model_api": True,
+            "extra_body": {"return_token_ids": True},
+            # Inspect rewrites the growing .eval archive on each flush.
+            "log_buffer": 32 if config.nfs else None,
+        }
 
     def _tasks(self) -> list[Phase]:
         return [Phase(tasks=[self._swe_rebench_v2, self._facet_terminal, self._open_science])]
@@ -46,9 +46,11 @@ class Calibration(TaskRunner[MoeConfig]):
         tasks = FACET_DIR / "FACET-Terminal-Tasks"
         for config in tasks.glob("*/task.toml"):
             name = f'name = "facet-terminal/{config.parent.name}"'
-            config.write_text(
-                re.sub(r'^name = "FACET-Terminal"$', name, config.read_text(), flags=re.MULTILINE)
+            updated, count = re.subn(
+                r'^name = "FACET-Terminal"$', name, config.read_text(), flags=re.MULTILINE
             )
+            if count:
+                config.write_text(updated)
         return task_with(harbor(path=tasks), name="facet_terminal", solver=self._agent())
 
     def _open_science(self) -> Task:

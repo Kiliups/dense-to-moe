@@ -1,6 +1,8 @@
 import gc
 import json
+import shutil
 import sys
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -8,8 +10,6 @@ from typing import Any
 import src.trainer as gsq_trainer
 import torch
 from main import train_all_layers  # GSQ's entry script, on the path from the Dockerfile
-from safetensors import safe_open
-from safetensors.torch import save_file
 from src.config import (
     DataConfig,
     GPTQConfig,
@@ -26,8 +26,9 @@ from torch.utils.data import DataLoader
 
 from moe.quant import GROUP_SIZE
 from moe.quant.layer import Routing, merge
-from moe.quant.rco import SEARCH_LENGTH, search
+from moe.quant.rco import SEARCH_LENGTH, Database, search
 from moe.shared import Adapter, calibration_samples
+from moe.shared.storage import work_dir
 from shared import MoeConfig
 from utils.log import logger
 
@@ -37,8 +38,7 @@ def quantize(
 ) -> None:
     """Quantize the MoE's experts, attention and linear attention with GSQ at every width of
     quant_bits, layer by layer on the MoE's routed outputs, into data/gsq/<width>. With several
-    widths, RCO picks one per group of tensors. data/gsq then holds every tensor at its width, in
-    the order of merge, and bits.json the widths for export."""
+    widths, RCO picks one per group of tensors. Export reads the chosen widths from bits.json."""
     if config.expert_width % GROUP_SIZE:
         sys.exit(f"expert_width must be a multiple of the quantization's {GROUP_SIZE}")
     directory = config.data / "gsq"
@@ -64,7 +64,7 @@ def quantize(
             ),
             training=TrainingConfig(
                 num_epochs=config.quant_epochs,
-                checkpoint_dir=str(directory / str(width)),
+                checkpoint_dir=str(model.destination),
                 eval_baseline=False,
                 ppl_eval_every_n_layers=0,
                 act_cache_dir="",  # keeps the activations in memory
@@ -73,8 +73,17 @@ def quantize(
             wandb=WandBConfig(enabled=False),
         )
         # GPTQ, which GSQ starts from, takes its Hessians from the training sequences too.
-        train_all_layers(model, train, validation, train, SimpleNamespace(logger=logger), gsq)
+        with (
+            work_dir(config=config, destination=model.destination, required=2 * 2**30) as work,
+            ThreadPoolExecutor(max_workers=1) as writer,
+        ):
+            if work != model.destination:
+                gsq.training.checkpoint_dir = str(work / "current")
+                model.writer = writer
+            train_all_layers(model, train, validation, train, SimpleNamespace(logger=logger), gsq)
+            model.wait_for_write()
         del model
+    database = Database(directory=directory, widths=config.quant_bits)
     chosen = {}
     if len(config.quant_bits) > 1:
         logger.info("searching the widths")
@@ -83,10 +92,13 @@ def quantize(
             assignments=assignments,
             adapters=adapters,
             config=config,
-            directory=directory,
+            database=database,
             sequences=torch.stack(_sequences(samples=held_out, length=SEARCH_LENGTH)),
         )
-    _assemble(directory=directory, widths=config.quant_bits, chosen=chosen)
+    bits = {
+        base: chosen.get(name, config.quant_bits[0]) for name, (_, base) in database.files.items()
+    }
+    (directory / "bits.json").write_text(json.dumps(bits, indent=2))
 
 
 class _MoeWrapper(Qwen35Wrapper):
@@ -106,6 +118,9 @@ class _MoeWrapper(Qwen35Wrapper):
         self._assignments = assignments
         self._adapters = adapters
         self._experts = config.experts
+        self.destination = config.data / "gsq" / str(width)
+        self.writer: ThreadPoolExecutor | None = None
+        self._pending: Future[None] | None = None
         for layer, adapter in zip(self.model.model.layers, adapters, strict=True):
             # transformers renamed the layers' layer_type, which GSQ reads, to block_type.
             layer.layer_type = layer.block_type
@@ -134,26 +149,36 @@ class _MoeWrapper(Qwen35Wrapper):
             experts=self._experts,
         )
 
+    def wait_for_write(self) -> None:
+        if self._pending is not None:
+            self._pending.result()
+
+    def offload_to_meta(self, layer_name: str) -> None:  # noqa: PLR0917
+        super().offload_to_meta(layer_name)
+        if self.writer is not None:
+            # GSQ has reloaded this layer. Only one previous layer may be in flight.
+            self.wait_for_write()
+            current = Path(self.save_dir)
+            ready = current.rename(current.with_name("ready"))
+            self._pending = self.writer.submit(_publish, source=ready, destination=self.destination)
+
+
+def _publish(*, source: Path, destination: Path) -> None:
+    """Publish progress last, once the entire layer is available on NFS."""
+    destination.mkdir(parents=True, exist_ok=True)
+    for path in sorted(source.iterdir(), key=lambda p: p.name == "progress.json"):
+        temporary = destination / f"{path.name}.tmp"
+        try:
+            shutil.copyfile(path, temporary)
+            temporary.replace(destination / path.name)
+        except OSError:
+            temporary.unlink(missing_ok=True)
+            raise
+        path.unlink()
+    source.rmdir()
+
 
 def _sequences(*, samples: list[tuple[str, list[int]]], length: int) -> list[torch.Tensor]:
     """Cut the samples' tokens, one after another, into sequences of one length."""
     tokens = torch.tensor([token for _, sample in samples for token in sample])
     return list(tokens[: len(tokens) // length * length].view(-1, length))
-
-
-def _assemble(*, directory: Path, widths: list[int], chosen: dict[str, int]) -> None:
-    """Write GSQ's files with every quantized tensor at its chosen width, the first by default,
-    and the rest, which no width changes, from the first."""
-    bits = {}
-    for path in sorted((directory / str(widths[0])).glob("*.safetensors")):
-        tensors = {}
-        for width in widths:
-            with safe_open(directory / str(width) / path.name, "pt") as file:
-                for key in file.keys():  # noqa: SIM118
-                    base = key.rsplit(".", 1)[0]
-                    if chosen.get(base.replace(".language_model", ""), widths[0]) == width:
-                        tensors[key] = file.get_tensor(key)
-                        if key.endswith(".weight_packed"):
-                            bits[base] = width
-        save_file(tensors, directory / path.name)
-    (directory / "bits.json").write_text(json.dumps(bits, indent=2))

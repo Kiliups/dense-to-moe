@@ -2,12 +2,13 @@ import json
 import shutil
 from collections import defaultdict
 from collections.abc import Iterator
+from contextlib import ExitStack
 from pathlib import Path
 
 import numpy as np
 import torch
 from safetensors import safe_open
-from safetensors.torch import load_file, save_file
+from safetensors.torch import save_file
 
 from moe.quant import GROUP_SIZE
 from moe.shared import Adapter, checkpoint_files
@@ -94,9 +95,10 @@ def _tensors(
         for i, adapter in enumerate(adapters)
     }
     replaced = {f"{name}.weight" for name in widths}
-    for path in sorted(gsq.glob("*.safetensors")):
+    default = config.quant_bits[0]
+    for path in sorted((gsq / str(default)).glob("*.safetensors")):
         # GSQ saves each MLP, attention and layer norm in its own file.
-        tensors = load_file(path)
+        tensors = _selected(path=path, widths=widths, default=default)
         replaced.update(tensors)
         prefix = _repack(tensors=tensors, widths=widths, targets=targets)
         if prefix:
@@ -118,6 +120,20 @@ def _tensors(
             for name in file.keys():  # noqa: SIM118
                 if name not in replaced and not name.startswith(f"{MTP}."):
                     yield name, file.get_tensor(name)
+
+
+def _selected(*, path: Path, widths: dict[str, int], default: int) -> dict[str, torch.Tensor]:
+    """Read tensors from their chosen shards, keeping unquantized tensors from the first."""
+    tensors = {}
+    with ExitStack() as stack:
+        files = {default: stack.enter_context(safe_open(path, "pt"))}
+        for key in files[default].keys():  # noqa: SIM118
+            width = widths.get(key.rsplit(".", 1)[0], default)
+            if width not in files:
+                shard = path.parent.parent / str(width) / path.name
+                files[width] = stack.enter_context(safe_open(shard, "pt"))
+            tensors[key] = files[width].get_tensor(key)
+    return tensors
 
 
 def _repack(

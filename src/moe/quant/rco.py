@@ -7,6 +7,7 @@ from compressed_tensors.quantization import QuantizationArgs, QuantizationScheme
 from grouping import build_layer_groups, parse_group_spec
 from metrics import compute_reference_log_probs
 from safetensors import safe_open
+from safetensors.torch import load_file
 from search.quant import InterpolatedModel, optimize_projected_gumbel, round_with_budget_dp
 
 from moe.quant.layer import Routing, merge
@@ -30,10 +31,10 @@ def search(
     assignments: list[torch.Tensor],
     adapters: list[Adapter],
     config: MoeConfig,
-    directory: Path,
+    database: "Database",
     sequences: torch.Tensor,
 ) -> dict[str, int]:
-    """Pick every group's width of the GSQ runs in directory with RCO, which keeps the average
+    """Pick every group's width of the GSQ runs with RCO, which keeps the average
     at quant_target_bits while it lowers the quantized MoE's KL divergence to the float MoE's."""
     torch.manual_seed(SEED)
     model = load_model(config=config)
@@ -43,7 +44,6 @@ def search(
         merge(mlp=layer.mlp, assignment=assignment, adapter=adapter, experts=config.experts)
         Routing(mlp=layer.mlp, router=adapter.router, config=config)
     reference = compute_reference_log_probs(model, sequences, 1)
-    database = _Database(directory=directory, widths=config.quant_bits)
     names = list(database.files)
     counts = get_layer_param_counts(model, names)
     groups = build_layer_groups(names, parse_group_spec(GROUPS))
@@ -74,11 +74,13 @@ def search(
     )
 
 
-class _Database:
+class Database:
     """The part of RCO's WeightStore its search reads, over GSQ's files at every width."""
 
     def __init__(self, *, directory: Path, widths: list[int]) -> None:
         self._directory = directory
+        self._current: str | None = None
+        self._shards: dict[int, dict[str, torch.Tensor]] = {}
         self.files = {}  # of every quantized tensor by its name in the model
         for path in (directory / str(widths[0])).glob("*.safetensors"):
             with safe_open(path, "pt") as file:
@@ -89,11 +91,17 @@ class _Database:
 
     def get_layer_weight(self, name: str, bitwidth: int) -> torch.Tensor:  # noqa: PLR0917
         file_name, base = self.files[name]
-        with safe_open(self._directory / str(bitwidth) / file_name, "pt") as file:
-            packed = {
-                part: file.get_tensor(f"{base}.{part}")
-                for part in ("weight_packed", "weight_scale", "weight_shape")
-            }
+        # RCO visits every width of each projection in turn. Map each shard just once.
+        if self._current != file_name:
+            self._shards.clear()
+            self._current = file_name
+        if bitwidth not in self._shards:
+            self._shards[bitwidth] = load_file(self._directory / str(bitwidth) / file_name)
+        shard = self._shards[bitwidth]
+        packed = {
+            part: shard[f"{base}.{part}"]
+            for part in ("weight_packed", "weight_scale", "weight_shape")
+        }
         columns, groups = int(packed["weight_shape"][1]), packed["weight_scale"].shape[1]
         args = QuantizationArgs(num_bits=bitwidth, strategy="group", group_size=columns // groups)
         scheme = QuantizationScheme(targets=["Linear"], weights=args)

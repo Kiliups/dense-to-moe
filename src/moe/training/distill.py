@@ -1,6 +1,7 @@
 import json
 import sys
 from functools import partial
+from pathlib import Path
 from typing import cast
 
 import torch
@@ -62,13 +63,14 @@ def routed_layers(
     ]
 
 
-def distill(
+def distill(  # noqa: PLR0913
     *,
     model: PreTrainedModel,
     assignments: list[torch.Tensor],
     adapters: list[Adapter],
     samples: list[tuple[str, list[int]]],
     config: MoeConfig,
+    checkpoint_path: Path,
 ) -> None:
     """Jointly tune the corrections and selected router weights on overlapping windows."""
     windows = [
@@ -94,7 +96,6 @@ def distill(
     trained, copies, schedule = _optimizer(
         adapters=adapters, steps=config.distill_epochs * len(windows)
     )
-    checkpoint_path = config.data / "best_distillation.pt"
     torch.save(copies, checkpoint_path)
     for p in trained:
         p.requires_grad_()
@@ -140,6 +141,7 @@ def distill(
             for layer in layers:
                 layer.remove()
             model.gradient_checkpointing_disable()
+            model.disable_input_require_grads()  # Remove the embedding hook before reuse.
             model.eval()
         metrics = validate()
         history.append(metrics)

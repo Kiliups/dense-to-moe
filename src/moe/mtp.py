@@ -2,14 +2,14 @@ from pathlib import Path
 
 import torch
 from safetensors import safe_open
-from transformers import Qwen3_5TextConfig
+from transformers import PreTrainedModel, Qwen3_5TextConfig
 from transformers.masking_utils import create_causal_mask
 from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5DecoderLayer, Qwen3_5RMSNorm
 
 from moe.cluster import cluster
 from moe.quant.layer import merge
 from moe.replay import LayerProfile
-from moe.shared import Adapter, calibration_samples, checkpoint_files, load_model
+from moe.shared import Adapter, calibration_samples, checkpoint_files
 from moe.training.distill import WINDOW, routed_layers
 from moe.training.layer import LayerTrainer
 from moe.training.router import RouterTrainer
@@ -46,10 +46,13 @@ class _Head(torch.nn.Module):
 
 @torch.no_grad()
 def tune_mtp(
-    *, assignments: list[torch.Tensor], adapters: list[Adapter], config: MoeConfig
+    *,
+    model: PreTrainedModel,
+    assignments: list[torch.Tensor],
+    adapters: list[Adapter],
+    config: MoeConfig,
 ) -> dict[str, torch.Tensor]:
     """Fit the draft layer to its dense output on the tuned MoE's hidden states."""
-    model = load_model(config=config).requires_grad_(requires_grad=False)
     device = model.lm_head.weight.device
     head = _Head(text=model.model.config, source=Path(config.model))
     head.to(device=device, dtype=torch.bfloat16).eval().requires_grad_(requires_grad=False)
@@ -71,7 +74,7 @@ def tune_mtp(
     for block in routed:
         block.remove()
     rotary = model.model.rotary_emb.to(device)
-    del model, routed
+    del routed
 
     def replay(*, trainer: LayerTrainer | None = None) -> None:
         for window in windows:

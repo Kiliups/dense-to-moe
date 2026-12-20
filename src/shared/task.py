@@ -5,7 +5,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
-from typing import Any, ClassVar, override
+from typing import Any, override
 
 from inspect_ai import Task, task_with
 from inspect_ai import eval as inspect_eval
@@ -56,7 +56,7 @@ class TaskRunner[C: TaskConfig](ABC):
     _config: C
     _prepared_tasks: list[tuple[Config, list[Task]]]
     _skipped_tasks: list[str]
-    _eval_args: ClassVar[dict[str, Any]] = {}
+    _eval_args: dict[str, Any] | None = None
 
     @abstractmethod
     def _tasks(self) -> list[Phase]:
@@ -145,7 +145,7 @@ class TaskRunner[C: TaskConfig](ABC):
                     max_sandboxes=config.parallel,
                     log_dir=str(config.log / "inspect"),
                     display="plain",
-                    **self._eval_args,
+                    **(self._eval_args or {}),
                 )
         return logs
 

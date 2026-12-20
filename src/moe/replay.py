@@ -1,17 +1,17 @@
 from typing import cast
 
 import torch
+from transformers import PreTrainedModel
 
-from moe.shared import CHUNK, calibration_samples, feed, load_model
+from moe.shared import CHUNK, calibration_samples, feed
 from moe.shared.layer import alignment
 from shared import MoeConfig
 from utils import SEED
 
 
-def replay(*, config: MoeConfig) -> list[tuple[torch.Tensor, torch.Tensor]]:
+def replay(*, model: PreTrainedModel, config: MoeConfig) -> list[tuple[torch.Tensor, torch.Tensor]]:
     """Return per layer the CHUNK x neurons sketch of the centered contributions and each
     neuron's sum of the square roots of its contributions."""
-    model = load_model(config=config)
     layers = [
         LayerProfile(mlp=layer.mlp, reconstruction=config.reconstruction_routing)
         for layer in model.model.layers
