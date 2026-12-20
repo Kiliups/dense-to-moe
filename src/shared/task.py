@@ -1,6 +1,7 @@
 import math
 import subprocess
 import sys
+import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -21,7 +22,7 @@ from inspect_ai.model import (
 )
 from inspect_ai.solver import Generate, Solver, TaskState, solver
 from inspect_ai.tool import ToolInfo, bash, python, update_plan
-from inspect_ai.util import ComposeConfig, time_limit
+from inspect_ai.util import ComposeBuild, ComposeConfig, time_limit
 from rich.console import Console
 from rich.progress import track
 
@@ -32,6 +33,8 @@ from utils.log import logger, report, tidy_inspect_output
 
 CLIENT_TIMEOUT = 3 * 60 * 60
 PULL_WORKERS = 12
+PULL_ATTEMPTS = 5
+PULL_RETRY_SECONDS = 10
 AGENT_TIMEOUT_FACTOR = 8
 
 
@@ -96,21 +99,8 @@ class TaskRunner[C: TaskConfig](ABC):
             for service in spec.config.services.values()
             if service.image
         }
-        local = ["docker", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}"]
-        for image in subprocess.check_output(local, text=True).split():
-            images.pop(image.removesuffix(":latest"), None)
         with ThreadPoolExecutor(max_workers=PULL_WORKERS) as pool:
-            done = pool.map(
-                lambda image, build: subprocess.run(
-                    ["docker", "build", "-q", "-t", image, getattr(build, "context", build)]
-                    if build
-                    else ["docker", "pull", "-q", image],
-                    stdout=subprocess.DEVNULL,
-                    check=False,
-                ),
-                images.keys(),
-                images.values(),
-            )
+            done = pool.map(lambda item: _get_image(image=item[0], build=item[1]), images.items())
             # The progress bar goes to the terminal only, not into console.log.
             for _ in track(
                 done,
@@ -174,6 +164,25 @@ class TaskRunner[C: TaskConfig](ABC):
                 return await run_agent(state, generate)
 
         return solve
+
+
+def _get_image(*, image: str, build: ComposeBuild | str | None) -> None:
+    local = ["docker", "image", "inspect", image]
+    if subprocess.run(local, capture_output=True, check=False).returncode == 0:
+        return
+    command = (
+        ["docker", "build", "-q", "-t", image, getattr(build, "context", build)]
+        if build
+        else ["docker", "pull", "-q", image]
+    )
+    # Docker Hub resets connections when many pulls start at once.
+    for attempt in range(1, PULL_ATTEMPTS + 1):
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        if result.returncode == 0:
+            return
+        if attempt < PULL_ATTEMPTS:
+            time.sleep(PULL_RETRY_SECONDS * attempt)
+    logger.warning("failed to get %s:\n%s", image, result.stderr.strip())
 
 
 def _sample_count(*, samples: str | int, total: int) -> int:
