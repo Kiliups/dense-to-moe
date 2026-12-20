@@ -30,9 +30,9 @@ quant_bits = [2, 3, 4, 5, 6, 7, 8]
 quant_target_bits = 4.0
 
 [samples]
-swe_rebench_v2 = 32
+swe_rebench_v2 = 64
 facet_terminal = 64
-open_science = 256
+open_science = 512
 
 [v100]
 parallel = 2
