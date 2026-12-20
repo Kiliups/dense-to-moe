@@ -11,9 +11,9 @@ active_experts = 4
 calibration_tokens = 5_000_000
 validation_tokens = 98_304
 error_tokens = 524_288
-router_epochs = 6
-layer_epochs = 6
-distill_epochs = 6
+router_epochs = 4
+layer_epochs = 2
+distill_epochs = 3
 distill_patience = 2
 # Each 2048-token target can see up to this many preceding tokens.
 distill_prefix = 2048
@@ -22,7 +22,7 @@ margin_weight = 0.1
 reconstruction_routing = true
 # With quant_epochs = 0, try moving one active expert per layer between the least
 # and most sensitive blocks. vLLM export requires a uniform k.
-quant_epochs = 10
+quant_epochs = 4
 quant_batch_size = 16
 # GSQ quantizes at every width, RCO's 2 to 8 that vLLM runs, then RCO picks one per tensor group so
 # that the quantized weights average quant_target_bits. A single width skips RCO.

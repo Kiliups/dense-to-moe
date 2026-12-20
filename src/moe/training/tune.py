@@ -1,7 +1,8 @@
 import json
+from bisect import bisect_left
 from collections.abc import Callable
 from functools import partial
-from itertools import batched
+from itertools import accumulate, batched
 from statistics import fmean
 
 import torch
@@ -18,6 +19,7 @@ from shared import MoeConfig
 from utils.log import logger
 
 BLOCK_LAYERS = 16
+ROUTER_TOKENS = 2_000_000
 
 
 def tune(
@@ -35,7 +37,10 @@ def tune(
     model.requires_grad_(requires_grad=False)
     samples = calibration_samples(config=config)
     pairs = list(zip(model.model.layers, assignments, strict=True))
-    adapters = _tune_routers(model=model, pairs=pairs, samples=samples, config=config)
+    # The samples are shuffled, so the first ones mix every task.
+    counts = list(accumulate(len(tokens) for _, tokens in samples))
+    routed = samples[: bisect_left(counts, ROUTER_TOKENS) + 1]
+    adapters = _tune_routers(model=model, pairs=pairs, samples=routed, config=config)
     measure(step="trained router", adapters=adapters)
     if config.layer_epochs > 0:
         _allocate(
