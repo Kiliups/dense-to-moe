@@ -26,7 +26,8 @@ class LayerProfile:
     def __init__(self, *, mlp: torch.nn.Module, reconstruction: bool) -> None:
         down_proj = cast("torch.nn.Linear", mlp.down_proj)
         self._reconstruction = reconstruction
-        self._weight_norms = down_proj.weight.float().norm(dim=0)
+        # Otherwise autograd retains every FP32 projection for the lifetime of replay.
+        self._weight_norms = down_proj.weight.detach().float().norm(dim=0)
         # A contribution x on a share p of the tokens adds up to p·√x, so the most shared neurons
         # contribute on many tokens, not only much.
         self._roots = torch.zeros_like(self._weight_norms)

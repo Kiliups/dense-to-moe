@@ -10,7 +10,7 @@ from rich.console import Console
 from rich.progress import Progress
 from transformers import AutoModelForCausalLM, DynamicCache, PreTrainedModel
 
-from shared import MoeConfig
+from shared import GPU, MoeConfig
 
 # Tokens per forward pass through the cache, so a long call's activations fit in memory, and
 # the replay's random ±1 sums of each neuron's contributions.
@@ -35,6 +35,9 @@ def checkpoint_files(*, source: Path, prefix: str = "") -> list[Path]:
 
 def load_model(*, config: MoeConfig) -> PreTrainedModel:
     gc.collect()  # accelerate's hooks keep a previous model alive in reference cycles
+    if config.gpu is GPU.H100:
+        # cuDNN compiles kernels outside the allocator as the KV cache changes shape.
+        torch.backends.cuda.enable_cudnn_sdp(enabled=False)
     torch._C._accelerator_setAllocatorSettings("expandable_segments:True")  # noqa: SLF001
     return AutoModelForCausalLM.from_pretrained(
         config.model, dtype=torch.bfloat16, device_map="auto"
