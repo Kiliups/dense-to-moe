@@ -4,14 +4,16 @@ from collections import defaultdict
 from collections.abc import Iterator
 from contextlib import ExitStack
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import torch
 from safetensors import safe_open
 from safetensors.torch import save_file
 
+from moe.layer import Adapter
 from moe.quant import GROUP_SIZE
-from moe.shared import Adapter, checkpoint_files
+from moe.storage import checkpoint_files
 from shared import MoeConfig
 from utils.log import logger
 
@@ -30,9 +32,10 @@ FILES = (
 MTP = "mtp.layers.0.mlp"
 PROJECTIONS = ("gate_proj", "up_proj", "down_proj")
 
+type Targets = dict[int, list[str]]
+
 
 def export(*, adapters: list[Adapter], mtp: dict[str, torch.Tensor], config: MoeConfig) -> None:
-    """Write the mixed-width decoder and corrected bf16 draft head as a vLLM checkpoint."""
     source = Path(config.model)
     out = config.data / "model"
     out.mkdir(exist_ok=True)
@@ -53,10 +56,18 @@ def export(*, adapters: list[Adapter], mtp: dict[str, torch.Tensor], config: Moe
         shared_expert_intermediate_size=shared,
         norm_topk_prob=True,
     )
-    targets: dict[int, list[str]] = defaultdict(list)
+    targets: Targets = defaultdict(list)
     tensors = _tensors(adapters=adapters, mtp=mtp, targets=targets, config=config)
     _write_shards(tensors=tensors, out=out)
-    model["quantization_config"] = {
+    model["quantization_config"] = _quantization_config(targets=targets)
+    for name in FILES:
+        if (source / name).is_file():
+            shutil.copyfile(source / name, out / name)
+    (out / "config.json").write_text(json.dumps(model, indent=2))
+
+
+def _quantization_config(*, targets: Targets) -> dict[str, Any]:
+    return {
         "quant_method": "compressed-tensors",
         "format": "pack-quantized",
         "quantization_status": "compressed",
@@ -75,43 +86,37 @@ def export(*, adapters: list[Adapter], mtp: dict[str, torch.Tensor], config: Moe
             for bits, names in sorted(targets.items())
         },
     }
-    for name in FILES:
-        if (source / name).is_file():
-            shutil.copyfile(source / name, out / name)
-    (out / "config.json").write_text(json.dumps(model, indent=2))
 
 
 def _tensors(
     *,
     adapters: list[Adapter],
     mtp: dict[str, torch.Tensor],
-    targets: dict[int, list[str]],
+    targets: Targets,
     config: MoeConfig,
 ) -> Iterator[tuple[str, torch.Tensor]]:
     gsq = config.data / "gsq"
     widths = json.loads((gsq / "bits.json").read_text())
     routers = {
-        f"model.language_model.layers.{i}.mlp": adapter.router.weight.detach().cpu().bfloat16()
-        for i, adapter in enumerate(adapters)
+        f"model.language_model.layers.{index}.mlp": adapter.router.weight.detach().cpu().bfloat16()
+        for index, adapter in enumerate(adapters)
     }
     replaced = {f"{name}.weight" for name in widths}
     default = config.quant_bits[0]
     for path in sorted((gsq / str(default)).glob("*.safetensors")):
-        # GSQ saves each MLP, attention and layer norm in its own file.
-        tensors = _selected(path=path, widths=widths, default=default)
+        tensors = _chosen_widths(path=path, widths=widths, default=default)
         replaced.update(tensors)
-        prefix = _repack(tensors=tensors, widths=widths, targets=targets)
-        if prefix:
-            (bits,) = {widths[f"{prefix}.{proj}"] for proj in PROJECTIONS}
-            local = {name.removeprefix(f"{prefix}."): value for name, value in tensors.items()}
-            local["gate.weight"] = routers.pop(prefix)
-            experts = _experts(prefix=prefix, weights=local, config=config, bits=bits)
-            for name, tensor in experts:
-                if name.endswith(".weight_packed"):
-                    targets[bits].append(name.removesuffix(".weight_packed"))
-                yield name, tensor
-        else:
+        mlp = _repack(tensors=tensors, widths=widths, targets=targets)
+        if mlp is None:
             yield from tensors.items()
+            continue
+        (bits,) = {widths[f"{mlp}.{projection}"] for projection in PROJECTIONS}
+        weights = {name.removeprefix(f"{mlp}."): value for name, value in tensors.items()}
+        weights["gate.weight"] = routers.pop(mlp)
+        for name, tensor in _experts(prefix=mlp, weights=weights, config=config, bits=bits):
+            if name.endswith(".weight_packed"):
+                targets[bits].append(name.removesuffix(".weight_packed"))
+            yield name, tensor
     if routers:
         raise ValueError(f"Missing quantized MLPs: {', '.join(routers)}")
     yield from _experts(prefix=MTP, weights=mtp, config=config)
@@ -122,8 +127,7 @@ def _tensors(
                     yield name, file.get_tensor(name)
 
 
-def _selected(*, path: Path, widths: dict[str, int], default: int) -> dict[str, torch.Tensor]:
-    """Read tensors from their chosen shards, keeping unquantized tensors from the first."""
+def _chosen_widths(*, path: Path, widths: dict[str, int], default: int) -> dict[str, torch.Tensor]:
     tensors = {}
     with ExitStack() as stack:
         files = {default: stack.enter_context(safe_open(path, "pt"))}
@@ -137,28 +141,25 @@ def _selected(*, path: Path, widths: dict[str, int], default: int) -> dict[str, 
 
 
 def _repack(
-    *, tensors: dict[str, torch.Tensor], widths: dict[str, int], targets: dict[int, list[str]]
+    *, tensors: dict[str, torch.Tensor], widths: dict[str, int], targets: Targets
 ) -> str | None:
-    """Repack a GSQ file and return its MLP prefix if it needs splitting."""
-    prefix = None
+    mlp = None
     for key, value in tensors.items():
         if key.endswith(".weight_packed"):
             name = key.removesuffix(".weight_packed")
             bits = widths[name]
             tensors[key] = _pack(packed=value, shape=tensors[f"{name}.weight_shape"], bits=bits)
             if ".mlp." in name:
-                prefix = name.rsplit(".", 1)[0]
+                mlp = name.rsplit(".", 1)[0]
             else:
                 targets[bits].append(name)
-    return prefix
+    return mlp
 
 
 def _pack(*, packed: torch.Tensor, shape: torch.Tensor, bits: int) -> torch.Tensor:
-    """Remove unused high bits in GSQ's int32 words. vLLM's Humming kernels read consecutive
-    codes, including those spanning two words. Every group starts on a word boundary."""
+    # vLLM's Humming kernels read codes across int32 words, GSQ pads every word's high bits.
     if 32 % bits == 0:
         return packed
-    # Keep only complete codes in each word, then drop the last word's padding per row.
     words = packed.numpy()[..., None].view(np.uint8)
     stream = np.unpackbits(words, axis=-1, count=32 // bits * bits, bitorder="little")
     rows = stream.reshape(len(packed), -1)[:, : int(shape[1]) * bits]
@@ -168,7 +169,6 @@ def _pack(*, packed: torch.Tensor, shape: torch.Tensor, bits: int) -> torch.Tens
 def _experts(
     *, prefix: str, weights: dict[str, torch.Tensor], config: MoeConfig, bits: int | None = None
 ) -> Iterator[tuple[str, torch.Tensor]]:
-    """Split the merged MLP in neuron order, with the shared neurons last."""
     router = weights["gate.weight"]
     hidden = router.shape[1]
     yield f"{prefix}.gate.weight", router
@@ -181,18 +181,18 @@ def _experts(
         if start == end:
             continue
         expert = "shared_expert" if shared else f"experts.{index}"
-        # The zero shared gate gives sigmoid(0) = 0.5. Routed weights sum to one in vLLM.
+        # vLLM gates the shared expert by sigmoid(0) = 0.5 and normalizes the routed weights to 1.
         factor = 2 if shared else config.active_experts
-        for proj in PROJECTIONS:
-            name = f"{prefix}.{expert}.{proj}"
-            down = proj == "down_proj"
+        for projection in PROJECTIONS:
+            name = f"{prefix}.{expert}.{projection}"
+            down = projection == "down_proj"
             if bits is None:
-                weight = weights[f"{proj}.weight"]
+                weight = weights[f"{projection}.weight"]
                 part = weight[:, start:end] * factor if down else weight[start:end]
                 yield f"{name}.weight", part.contiguous()
                 continue
-            packed = weights[f"{proj}.weight_packed"]
-            scale = weights[f"{proj}.weight_scale"]
+            packed = weights[f"{projection}.weight_packed"]
+            scale = weights[f"{projection}.weight_scale"]
             if down:
                 packed = packed[:, start * bits // 32 : end * bits // 32]
                 scale = scale[:, start // GROUP_SIZE : end // GROUP_SIZE] * factor
@@ -205,27 +205,24 @@ def _experts(
 
 
 def _write_shards(*, tensors: Iterator[tuple[str, torch.Tensor]], out: Path) -> None:
-    pending = {}
-    weight_map = {}
-    total = size = 0
-    shard = 1
-
-    def flush() -> None:
-        file = f"model-{shard:05d}.safetensors"
-        save_file(pending, out / file, metadata={"format": "pt"})
-        weight_map.update(dict.fromkeys(pending, file))
-        pending.clear()
-
-    for name, tensor in tensors:
-        if pending and size + tensor.nbytes > SHARD_BYTES:
-            flush()
-            size = 0
-            shard += 1
-        pending[name] = tensor
-        size += tensor.nbytes
-        total += tensor.nbytes
-    if pending:
-        flush()
+    weight_map, total = {}, 0
+    for number, shard in enumerate(_shards(tensors=tensors), start=1):
+        file = f"model-{number:05d}.safetensors"
+        save_file(shard, out / file, metadata={"format": "pt"})
+        weight_map.update(dict.fromkeys(shard, file))
+        total += sum(tensor.nbytes for tensor in shard.values())
     index = {"metadata": {"total_size": total}, "weight_map": weight_map}
     (out / "model.safetensors.index.json").write_text(json.dumps(index, indent=2))
     logger.info("exported %.1f GB to %s", total / 1e9, out)
+
+
+def _shards(*, tensors: Iterator[tuple[str, torch.Tensor]]) -> Iterator[dict[str, torch.Tensor]]:
+    shard, size = {}, 0
+    for name, tensor in tensors:
+        if shard and size + tensor.nbytes > SHARD_BYTES:
+            yield shard
+            shard, size = {}, 0
+        shard[name] = tensor
+        size += tensor.nbytes
+    if shard:
+        yield shard

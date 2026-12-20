@@ -1,36 +1,23 @@
 import contextlib
 import gc
-import json
-import sys
-from collections.abc import Callable, Sequence
-from pathlib import Path
+from collections.abc import Callable, Iterator, Sequence
 
 import torch
-from rich.console import Console
-from rich.progress import Progress
 from transformers import AutoModelForCausalLM, DynamicCache, PreTrainedModel
 
+from moe.samples import Sample
 from shared import GPU, MoeConfig
+from utils.log import terminal_progress
 
-# Tokens per forward pass through the cache, so a long call's activations fit in memory, and
-# the replay's random ±1 sums of each neuron's contributions.
 CHUNK = 2048
 
 
 class _StopForwardError(Exception):
-    """Internal signal raised by a pre-hook to skip layers after the active block."""
+    pass
 
 
 def _stop_forward(_: torch.nn.Module, __: tuple[torch.Tensor, ...]) -> None:
     raise _StopForwardError
-
-
-def checkpoint_files(*, source: Path, prefix: str = "") -> list[Path]:
-    index = source / "model.safetensors.index.json"
-    if not index.exists():
-        return [source / "model.safetensors"]
-    weights = json.loads(index.read_text())["weight_map"]
-    return sorted({source / file for name, file in weights.items() if name.startswith(prefix)})
 
 
 def load_model(*, config: MoeConfig) -> PreTrainedModel:
@@ -44,27 +31,30 @@ def load_model(*, config: MoeConfig) -> PreTrainedModel:
     )
 
 
+def chunks(*, model: PreTrainedModel, tokens: list[int]) -> Iterator[torch.Tensor]:
+    for offset in range(0, len(tokens), CHUNK):
+        yield torch.tensor([tokens[offset : offset + CHUNK]], device=model.device)
+
+
 def feed(
     *,
     model: PreTrainedModel,
-    samples: list[tuple[str, list[int]]],
+    samples: list[Sample],
     description: str,
     modes: Sequence[Callable[[], None]] = (lambda: None,),
     stop_before: torch.nn.Module | None = None,
 ) -> None:
-    """Run the samples through the model, once per mode, each with its own cache."""
-    progress = Progress(console=Console(file=sys.__stderr__), transient=True)
+    progress = terminal_progress()
     bar = progress.add_task(description, total=sum(len(tokens) for _, tokens in samples))
-    hook = (
-        stop_before.register_forward_pre_hook(_stop_forward, prepend=True)
-        if stop_before is not None
-        else contextlib.nullcontext()
+    stop = (
+        contextlib.nullcontext()
+        if stop_before is None
+        else stop_before.register_forward_pre_hook(_stop_forward, prepend=True)
     )
-    with hook, torch.no_grad(), progress:
+    with stop, torch.no_grad(), progress:
         for task, tokens in samples:
             caches = [DynamicCache(config=model.config) for _ in modes]
-            for offset in range(0, len(tokens), CHUNK):
-                chunk = torch.tensor([tokens[offset : offset + CHUNK]], device=model.device)
+            for chunk in chunks(model=model, tokens=tokens):
                 for mode, cache in zip(modes, caches, strict=True):
                     mode()
                     with contextlib.suppress(_StopForwardError):

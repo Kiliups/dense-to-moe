@@ -5,7 +5,9 @@ from functools import cache
 from pathlib import Path
 from typing import Any, TextIO
 
+from rich.console import Console
 from rich.logging import RichHandler
+from rich.progress import Progress
 
 LOG_TIME_FORMAT = "%H:%M:%S"
 
@@ -34,6 +36,10 @@ class _Tee:
 
     def __getattr__(self, name: str) -> Any:  # noqa: ANN401, PLR0917
         return getattr(self._stream, name)
+
+
+def terminal_progress() -> Progress:
+    return Progress(console=Console(file=sys.__stderr__), transient=True)
 
 
 @cache

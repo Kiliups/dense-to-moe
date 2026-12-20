@@ -10,8 +10,9 @@ from safetensors import safe_open
 from safetensors.torch import load_file
 from search.quant import InterpolatedModel, optimize_projected_gumbel, round_with_budget_dp
 
-from moe.quant.layer import Routing, merge
-from moe.shared import Adapter, load_model
+from moe.layer import Adapter
+from moe.merge import Routing, merge
+from moe.model import load_model
 from shared import MoeConfig
 
 # RCO's recipe, from its scripts/run_search_quant.sh.
@@ -34,8 +35,6 @@ def search(
     database: "Database",
     sequences: torch.Tensor,
 ) -> dict[str, int]:
-    """Pick every group's width of the GSQ runs with RCO, which keeps the average
-    at quant_target_bits while it lowers the quantized MoE's KL divergence to the float MoE's."""
     torch.manual_seed(SEED)
     model = load_model(config=config)
     model.requires_grad_(requires_grad=False)
@@ -47,10 +46,9 @@ def search(
     names = list(database.files)
     counts = get_layer_param_counts(model, names)
     groups = build_layer_groups(names, parse_group_spec(GROUPS))
-    # Training mode, since only it recomputes the layers, whose weights the deltas make up.
+    # Only training mode recomputes the layers, whose weights the deltas make up.
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     model.train()
-    # The deltas of every width to the widest stay on the CPU, since they don't fit on one GPU.
     interpolated = InterpolatedModel(
         model, database, config.quant_bits, names, groups, counts, cpu_deltas=True
     )
@@ -75,13 +73,11 @@ def search(
 
 
 class Database:
-    """The part of RCO's WeightStore its search reads, over GSQ's files at every width."""
-
     def __init__(self, *, directory: Path, widths: list[int]) -> None:
         self._directory = directory
-        self._current: str | None = None
+        self._file_name: str | None = None
         self._shards: dict[int, dict[str, torch.Tensor]] = {}
-        self.files = {}  # of every quantized tensor by its name in the model
+        self.files: dict[str, tuple[str, str]] = {}
         for path in (directory / str(widths[0])).glob("*.safetensors"):
             with safe_open(path, "pt") as file:
                 for key in file.keys():  # noqa: SIM118
@@ -91,10 +87,8 @@ class Database:
 
     def get_layer_weight(self, name: str, bitwidth: int) -> torch.Tensor:  # noqa: PLR0917
         file_name, base = self.files[name]
-        # RCO visits every width of each projection in turn. Map each shard just once.
-        if self._current != file_name:
-            self._shards.clear()
-            self._current = file_name
+        if file_name != self._file_name:
+            self._file_name, self._shards = file_name, {}
         if bitwidth not in self._shards:
             self._shards[bitwidth] = load_file(self._directory / str(bitwidth) / file_name)
         shard = self._shards[bitwidth]

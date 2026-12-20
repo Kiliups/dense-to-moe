@@ -24,29 +24,28 @@ from src.prior import gptq
 from src.quantization import GumbelQuantizerInt
 from torch.utils.data import DataLoader
 
+from moe.layer import Adapter
+from moe.merge import Routing, merge
 from moe.quant import GROUP_SIZE
-from moe.quant.layer import Routing, merge
 from moe.quant.rco import SEARCH_LENGTH, Database, search
-from moe.shared import Adapter, calibration_samples
-from moe.shared.storage import work_dir
+from moe.samples import Sample, Samples
+from moe.storage import scratch_dir
 from shared import MoeConfig
 from utils.log import logger
 
+GSQ_SCRATCH = 2 * 2**30
+
 
 def quantize(
-    *, assignments: list[torch.Tensor], adapters: list[Adapter], config: MoeConfig
+    *, assignments: list[torch.Tensor], adapters: list[Adapter], samples: Samples, config: MoeConfig
 ) -> None:
-    """Quantize the MoE's experts, attention and linear attention with GSQ at every width of
-    quant_bits, layer by layer on the MoE's routed outputs, into data/gsq/<width>. With several
-    widths, RCO picks one per group of tensors. Export reads the chosen widths from bits.json."""
     if config.expert_width % GROUP_SIZE:
         sys.exit(f"expert_width must be a multiple of the quantization's {GROUP_SIZE}")
     directory = config.data / "gsq"
-    held_out = calibration_samples(config=config, split="validation")
     length = DataConfig().max_length
     train, validation = (
-        DataLoader(_sequences(samples=samples, length=length), batch_size=config.quant_batch_size)
-        for samples in (calibration_samples(config=config), held_out)
+        DataLoader(_sequences(samples=split, length=length), batch_size=config.quant_batch_size)
+        for split in (samples.train, samples.validation)
     )
     for width in config.quant_bits:
         logger.info(f"quantizing at {width} bits")
@@ -58,7 +57,6 @@ def quantize(
             model=ModelConfig(name=config.model),
             data=DataConfig(batch_size=config.quant_batch_size),
             # GSQ only takes 2, 3 or 4 bits, so wider runs pass as 4 and _MoeWrapper widens them.
-            # self_attn also quantizes the attention and the linear attention.
             quantization=QuantizationConfig(
                 gsq_bits=min(width, 4), groupsize=GROUP_SIZE, self_attn=True
             ),
@@ -67,18 +65,17 @@ def quantize(
                 checkpoint_dir=str(model.destination),
                 eval_baseline=False,
                 ppl_eval_every_n_layers=0,
-                act_cache_dir="",  # keeps the activations in memory
+                act_cache_dir="",
             ),
             gptq=GPTQConfig(wbits=width, groupsize=GROUP_SIZE),
             wandb=WandBConfig(enabled=False),
         )
-        # GPTQ, which GSQ starts from, takes its Hessians from the training sequences too.
         with (
-            work_dir(config=config, destination=model.destination, required=2 * 2**30) as work,
+            scratch_dir(config=config, fallback=model.destination, required=GSQ_SCRATCH) as scratch,
             ThreadPoolExecutor(max_workers=1) as writer,
         ):
-            if work != model.destination:
-                gsq.training.checkpoint_dir = str(work / "current")
+            if scratch != model.destination:
+                gsq.training.checkpoint_dir = str(scratch / "current")
                 model.writer = writer
             train_all_layers(model, train, validation, train, SimpleNamespace(logger=logger), gsq)
             model.wait_for_write()
@@ -93,7 +90,7 @@ def quantize(
             adapters=adapters,
             config=config,
             database=database,
-            sequences=torch.stack(_sequences(samples=held_out, length=SEARCH_LENGTH)),
+            sequences=torch.stack(_sequences(samples=samples.validation, length=SEARCH_LENGTH)),
         )
     bits = {
         base: chosen.get(name, config.quant_bits[0]) for name, (_, base) in database.files.items()
@@ -102,9 +99,6 @@ def quantize(
 
 
 class _MoeWrapper(Qwen35Wrapper):
-    """GSQ's wrapper for dense Qwen3.5 models, whose MLPs load as the MoE's merged experts and
-    route like it. GSQ picks its wrapper by the repo name, which misses Qwen3.8."""
-
     def __init__(
         self,
         *,
@@ -125,13 +119,11 @@ class _MoeWrapper(Qwen35Wrapper):
             # transformers renamed the layers' layer_type, which GSQ reads, to block_type.
             layer.layer_type = layer.block_type
             Routing(mlp=layer.mlp, router=adapter.router.to(self.device), config=config)
-        # GSQ saves the attention with compress_weight, which compressed-tensors 0.15 replaced by
-        # the API that its _compress_weight adapts to for the MLP.
+        # GSQ saves the attention with compress_weight, which compressed-tensors 0.15 replaced.
         self.compressor.compress_weight = lambda *, weight, scale, **_: self._compress_weight(
             weight, scale
         )
-        # GSQ packs every width as 4 bits, and its integer quantizer works at any width, but GSQ
-        # builds it at 3 bits for q_proj, k_proj and in_proj_qkv, so both take the run's width.
+        # GSQ packs every width as 4 bits but builds q_proj, k_proj and in_proj_qkv at 3 bits.
         self.quantization_config.config_groups.group_0.weights.num_bits = width
 
         def quantizer(*args: Any, **kwargs: Any) -> GumbelQuantizerInt:  # noqa: ANN401
@@ -156,7 +148,6 @@ class _MoeWrapper(Qwen35Wrapper):
     def offload_to_meta(self, layer_name: str) -> None:  # noqa: PLR0917
         super().offload_to_meta(layer_name)
         if self.writer is not None:
-            # GSQ has reloaded this layer. Only one previous layer may be in flight.
             self.wait_for_write()
             current = Path(self.save_dir)
             ready = current.rename(current.with_name("ready"))
@@ -164,9 +155,8 @@ class _MoeWrapper(Qwen35Wrapper):
 
 
 def _publish(*, source: Path, destination: Path) -> None:
-    """Publish progress last, once the entire layer is available on NFS."""
     destination.mkdir(parents=True, exist_ok=True)
-    for path in sorted(source.iterdir(), key=lambda p: p.name == "progress.json"):
+    for path in sorted(source.iterdir(), key=lambda path: path.name == "progress.json"):
         temporary = destination / f"{path.name}.tmp"
         try:
             shutil.copyfile(path, temporary)
@@ -178,7 +168,6 @@ def _publish(*, source: Path, destination: Path) -> None:
     source.rmdir()
 
 
-def _sequences(*, samples: list[tuple[str, list[int]]], length: int) -> list[torch.Tensor]:
-    """Cut the samples' tokens, one after another, into sequences of one length."""
+def _sequences(*, samples: list[Sample], length: int) -> list[torch.Tensor]:
     tokens = torch.tensor([token for _, sample in samples for token in sample])
     return list(tokens[: len(tokens) // length * length].view(-1, length))

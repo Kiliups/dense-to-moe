@@ -11,24 +11,25 @@ from inspect_harbor._harbor.task import harbor
 from shared import MoeConfig, Phase, TaskRunner
 
 FACET_DIR = Path.home() / ".cache" / "facet"
+NFS_LOG_BUFFER = 32
+HARBOR_RETRIES = 6
 
 
 class Calibration(TaskRunner[MoeConfig]):
     def __init__(self, *, config: MoeConfig) -> None:
         self._config = config
         self._eval_args = {
-            # The replay needs the exact token ids of every model call.
             "log_model_api": True,
             "extra_body": {"return_token_ids": True},
-            # Inspect rewrites the growing .eval archive on each flush.
-            "log_buffer": 32 if config.nfs else None,
+            # Inspect rewrites the whole .eval archive on every flush.
+            "log_buffer": NFS_LOG_BUFFER if config.nfs else None,
         }
 
     def _tasks(self) -> list[Phase]:
         return [Phase(tasks=[self._swe_rebench_v2, self._facet_terminal, self._open_science])]
 
     def _swe_rebench_v2(self) -> Task:
-        HubClient.retry_attempts = 6  # Retry individual requests without serializing downloads.
+        HubClient.retry_attempts = HARBOR_RETRIES
         return task_with(
             harbor(package_name="ibragim-badertdinov/swe-rebench-v2.1-rl", n_tasks=100),
             name="swe_rebench_v2",
