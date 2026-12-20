@@ -211,6 +211,7 @@ def _write_shards(*, tensors: Iterator[tuple[str, torch.Tensor]], out: Path) -> 
         save_file(shard, out / file, metadata={"format": "pt"})
         weight_map.update(dict.fromkeys(shard, file))
         total += sum(tensor.nbytes for tensor in shard.values())
+        shard.clear()  # Release these tensors before the iterator builds the next shard.
     index = {"metadata": {"total_size": total}, "weight_map": weight_map}
     (out / "model.safetensors.index.json").write_text(json.dumps(index, indent=2))
     logger.info("exported %.1f GB to %s", total / 1e9, out)

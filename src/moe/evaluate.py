@@ -2,7 +2,6 @@ import json
 import os
 from collections import Counter, defaultdict
 from collections.abc import Collection, Iterator
-from contextlib import AbstractContextManager
 from dataclasses import asdict
 from typing import Any, override
 
@@ -11,10 +10,9 @@ from rich.console import Console
 from rich.table import Table
 from transformers import DynamicCache, PreTrainedModel
 
-from moe.layer import Adapter, Moe, MoeMlp, installed, route
+from moe.layer import Adapter, Layer, Moe, MoeMlp, install_all, route
 from moe.model import chunks
 from moe.samples import Sample
-from shared import MoeConfig
 from utils.log import logger, terminal_progress
 
 TOP_TOKENS = 64
@@ -36,8 +34,8 @@ class Evaluator:
 
     def measure(self, *, step: str, adapters: list[Adapter] | None = None) -> None:
         logger.info(f"{step} error")
-        with self._layers(adapters=adapters, measure=True) as layers:
-            logit_error = _logit_error(model=self.moe.model, layers=layers, samples=self.samples)
+        layers = self._layers(adapters=adapters, measure=True)
+        logit_error = _logit_error(model=self.moe.model, layers=layers, samples=self.samples)
         self.steps[step] = {
             "layers": [layer.metrics() for layer in layers],
             "logit_error": logit_error,
@@ -57,8 +55,8 @@ class Evaluator:
     def logit_error(
         self, *, adapters: list[Adapter], samples: list[Sample], restore: Collection[int] = ()
     ) -> Metrics:
-        with self._layers(adapters=adapters, measure=False, restore=restore) as layers:
-            return _logit_error(model=self.moe.model, layers=layers, samples=samples)
+        layers = self._layers(adapters=adapters, measure=False, restore=restore)
+        return _logit_error(model=self.moe.model, layers=layers, samples=samples)
 
     def save(self) -> None:
         metrics = {
@@ -71,26 +69,16 @@ class Evaluator:
 
     def _layers(
         self, *, adapters: list[Adapter] | None, measure: bool, restore: Collection[int] = ()
-    ) -> AbstractContextManager[list["_MeasuredMlp"]]:
-        layers = zip(
-            self.moe.layers,
-            self.moe.assignments,
-            adapters or [None] * len(self.moe.assignments),
-            strict=True,
+    ) -> list["_MeasuredMlp"]:
+        layers = self.moe.layers
+        paired = zip(
+            layers, adapters if adapters is not None else [None] * len(layers), strict=True
         )
-        return installed(
-            mlps=(
-                _MeasuredMlp(
-                    layer=layer,
-                    assignment=assignment,
-                    config=self.moe.config,
-                    adapter=adapter,
-                    measure=measure,
-                )
-                for index, (layer, assignment, adapter) in enumerate(layers)
-                if index not in restore
-            )
-        )
+        return [
+            _MeasuredMlp(layer=layer, adapter=adapter, measure=measure)
+            for index, (layer, adapter) in enumerate(paired)
+            if index not in restore
+        ]
 
     def _print_table(self) -> None:
         steps = self.steps.values()
@@ -107,16 +95,8 @@ class Evaluator:
 
 
 class _MeasuredMlp(MoeMlp):
-    def __init__(
-        self,
-        *,
-        layer: torch.nn.Module,
-        assignment: torch.Tensor,
-        config: MoeConfig,
-        adapter: Adapter | None,
-        measure: bool,
-    ) -> None:
-        super().__init__(layer=layer, assignment=assignment, config=config, adapter=adapter)
+    def __init__(self, *, layer: Layer, adapter: Adapter | None, measure: bool) -> None:
+        super().__init__(layer=layer, adapter=adapter)
         self.measure = measure
         self.routing = False
         device = self.neuron_experts.device
@@ -125,7 +105,7 @@ class _MeasuredMlp(MoeMlp):
         self.overlap = torch.zeros((), device=device)
         self.captured_score = torch.zeros((), device=device)
         self.best_score = torch.zeros((), device=device)
-        self.usage = torch.zeros(config.experts, dtype=torch.int64, device=device)
+        self.usage = torch.zeros(layer.config.experts, dtype=torch.int64, device=device)
 
     @override
     def forward(self, hidden: torch.Tensor) -> torch.Tensor:
@@ -167,7 +147,7 @@ def _logit_error(
     tasks = defaultdict(lambda: torch.zeros(3, device=model.device, dtype=torch.float64))
     edges = torch.tensor(MARGIN_EDGES, device=model.device)
     margins = edges.new_zeros((len(edges) + 1, 3), dtype=torch.float64)
-    with torch.inference_mode(), terminal_progress() as progress:
+    with install_all(mlps=layers), torch.inference_mode(), terminal_progress() as progress:
         bar = progress.add_task("error", total=2 * sum(len(tokens) for _, tokens in samples))
         for task, tokens in samples:
             for layer in layers:

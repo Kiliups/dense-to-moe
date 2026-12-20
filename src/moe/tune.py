@@ -8,7 +8,7 @@ from statistics import fmean
 
 from moe.distill import WINDOW, distill
 from moe.evaluate import Evaluator
-from moe.layer import RANK, Adapter, Moe, installed
+from moe.layer import RANK, Adapter, Moe, install_all
 from moe.model import feed
 from moe.samples import Sample, Samples
 from moe.trainers import CorrectionTrainer, RouterTrainer, optimizer_steps
@@ -41,17 +41,13 @@ def tune(*, moe: Moe, samples: Samples, evaluator: Evaluator) -> list[Adapter]:
 def _train_routers(*, moe: Moe, samples: list[Sample]) -> list[Adapter]:
     config = moe.config
     steps = optimizer_steps(epochs=config.router_epochs, lengths=_lengths(samples=samples))
-    with installed(
-        mlps=(
-            RouterTrainer(layer=layer, assignment=assignment, config=config, steps=steps)
-            for layer, assignment in zip(moe.layers, moe.assignments, strict=True)
-        )
-    ) as routers:
+    routers = [RouterTrainer(layer=layer, steps=steps) for layer in moe.layers]
+    with install_all(mlps=routers):
         for epoch in range(1, config.router_epochs + 1):
             feed(model=moe.model, samples=samples, description="tuning the router")
             mean = fmean(router.epoch_error() for router in routers)
             logger.info(f"router epoch {epoch}/{config.router_epochs}: router error {mean:.1%}")
-    return [router.tuned.requires_grad_(requires_grad=False) for router in routers]
+    return [router.best_adapter() for router in routers]
 
 
 def _shift_capacity(
@@ -82,7 +78,7 @@ def _shift_capacity(
             if variable_k:
                 adapters[donor].active = config.active_experts - 1
                 adapters[recipient].active = config.active_experts + 1
-        if any(adapter.active for adapter in adapters):
+        if variable_k:
             candidate = same_top()
             logger.info(
                 "variable k validation same top %.2f%% vs %.2f%%", 100 * candidate, 100 * baseline
@@ -107,17 +103,10 @@ def _train_corrections(*, moe: Moe, adapters: list[Adapter], samples: list[Sampl
     with ExitStack() as stack:
         for block in batched(range(len(layers)), BLOCK_LAYERS):
             active = [
-                stack.enter_context(
-                    CorrectionTrainer(
-                        layer=layers[index],
-                        assignment=moe.assignments[index],
-                        config=config,
-                        adapter=adapters[index],
-                        steps=steps,
-                    )
-                )
+                CorrectionTrainer(layer=layers[index], adapter=adapters[index], steps=steps)
                 for index in block
             ]
+            stack.enter_context(install_all(mlps=active))
             trainers += active
             after = block[-1] + 1
             label = f"correction layers {block[0]}-{block[-1]}"
@@ -127,7 +116,7 @@ def _train_corrections(*, moe: Moe, adapters: list[Adapter], samples: list[Sampl
                     samples=samples,
                     description=f"tuning {label}",
                     modes=modes,
-                    stop_before=layers[after] if after < len(layers) else None,
+                    stop_before=layers[after].decoder if after < len(layers) else None,
                 )
                 mean = fmean(trainer.epoch_error() for trainer in active)
                 logger.info(f"{label} epoch {epoch}/{config.layer_epochs}: layer error {mean:.1%}")

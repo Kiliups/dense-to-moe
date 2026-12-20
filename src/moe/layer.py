@@ -1,7 +1,7 @@
 from collections.abc import Iterable, Iterator
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import dataclass
-from functools import cached_property, partial
+from functools import cached_property
 from typing import Self, override
 
 import torch
@@ -17,6 +17,7 @@ EXPERT_RANK = 128
 def route(
     *, scores: torch.Tensor, active: int, weighted: bool = True
 ) -> tuple[torch.Tensor, torch.Tensor]:
+    """Learned weights sum to k. The perfect router gives each chosen expert weight one."""
     values, chosen = scores.topk(active)
     weights = values.softmax(-1) * active if weighted else torch.ones_like(values)
     return chosen, torch.zeros_like(scores).scatter_(-1, chosen, weights)
@@ -34,24 +35,24 @@ class Adapter(torch.nn.Module):
         super().__init__()
         self.active: int | None = None
         self.router = torch.nn.Linear(hidden, experts, bias=False)
-        self.down = torch.nn.Linear(neurons, RANK, bias=False)
-        self.up = torch.nn.Linear(RANK, hidden, bias=False)
+        self.neurons = neurons
+        self.set_rank(rank=RANK)
         self.scale = torch.nn.Parameter(torch.ones(()))
         self.experts_in = torch.nn.Linear(hidden, EXPERT_RANK, bias=False)
         self.experts_gate = torch.nn.Linear(EXPERT_RANK, neurons, bias=False)
         self.experts_up = torch.nn.Linear(EXPERT_RANK, neurons, bias=False)
         self.experts_scale = torch.nn.Parameter(torch.ones(()))
-        for layer in (self.up, self.experts_gate, self.experts_up):
+        for layer in (self.experts_gate, self.experts_up):
             torch.nn.init.zeros_(layer.weight)
 
     def set_rank(self, *, rank: int) -> None:
         device = self.router.weight.device
-        self.down = torch.nn.Linear(self.down.in_features, rank, bias=False, device=device)
-        self.up = torch.nn.Linear(rank, self.up.out_features, bias=False, device=device)
+        self.down = torch.nn.Linear(self.neurons, rank, bias=False, device=device)
+        self.up = torch.nn.Linear(rank, self.router.in_features, bias=False, device=device)
         torch.nn.init.zeros_(self.up.weight)
 
     def correction_parameters(self) -> list[torch.nn.Parameter]:
-        return [p for name, p in self.named_parameters() if not name.startswith("router.")]
+        return [p for p in self.parameters() if p is not self.router.weight]
 
     def correction(self, *, activations: torch.Tensor) -> torch.Tensor:
         return self.scale * self.up(self.down(activations.float()))
@@ -77,34 +78,33 @@ class Chunk:
         )
 
 
+@dataclass(frozen=True)
+class Layer:
+    decoder: torch.nn.Module
+    assignment: torch.Tensor
+    config: MoeConfig
+
+
 class MoeMlp(torch.nn.Module):
-    def __init__(
-        self,
-        *,
-        layer: torch.nn.Module,
-        assignment: torch.Tensor,
-        config: MoeConfig,
-        adapter: Adapter | None = None,
-    ) -> None:
+    def __init__(self, *, layer: Layer, adapter: Adapter | None = None) -> None:
         super().__init__()
-        self.mlp = layer.mlp
+        self.layer = layer
+        self.mlp = layer.decoder.mlp
         self.adapter = adapter
-        self.shared_expert = config.experts
+        self.shared_expert = layer.config.experts
         device = self.mlp.down_proj.weight.device
-        self.neuron_experts = (assignment % (self.shared_expert + 1)).to(device)
-        self.active = adapter.active if adapter and adapter.active else config.active_experts
-        self.reconstruction = config.reconstruction_routing
-        self._restore_dense = partial(layer.register_module, "mlp", self.mlp)
-        layer.register_module("mlp", self)
+        # Shared neurons (-1) map to the last expert, which every token keeps.
+        self.neuron_experts = (layer.assignment % (self.shared_expert + 1)).to(device)
+        self.active = adapter.active if adapter and adapter.active else layer.config.active_experts
+        self.reconstruction = layer.config.reconstruction_routing
 
-    def __enter__(self) -> Self:
-        return self
-
-    def __exit__(self, *_: object) -> None:
-        self.remove()
-
-    def remove(self) -> None:
-        self._restore_dense()
+    @contextmanager
+    def installed(self) -> Iterator[Self]:
+        self.layer.decoder.mlp = self
+        try:
+            yield self
+        finally:
+            self.layer.decoder.mlp = self.mlp
 
     @cached_property
     def weight_norms(self) -> torch.Tensor:
@@ -151,9 +151,11 @@ class MoeMlp(torch.nn.Module):
 
 
 @contextmanager
-def installed[T: MoeMlp](*, mlps: Iterable[T]) -> Iterator[list[T]]:
+def install_all(*, mlps: Iterable[MoeMlp]) -> Iterator[None]:
     with ExitStack() as stack:
-        yield [stack.enter_context(mlp) for mlp in mlps]
+        for mlp in mlps:
+            stack.enter_context(mlp.installed())
+        yield
 
 
 @dataclass(frozen=True)
@@ -163,15 +165,17 @@ class Moe:
     config: MoeConfig
 
     @property
-    def layers(self) -> list[torch.nn.Module]:
-        return list(self.model.model.layers)
+    def layers(self) -> list[Layer]:
+        decoders = self.model.model.layers
+        return [
+            Layer(decoder=decoder, assignment=assignment, config=self.config)
+            for decoder, assignment in zip(decoders, self.assignments, strict=True)
+        ]
 
-    def routed(self, *, adapters: list[Adapter]) -> AbstractContextManager[list[MoeMlp]]:
-        return installed(
+    def routed(self, *, adapters: list[Adapter]) -> AbstractContextManager[None]:
+        return install_all(
             mlps=(
-                MoeMlp(layer=layer, assignment=assignment, config=self.config, adapter=adapter)
-                for layer, assignment, adapter in zip(
-                    self.layers, self.assignments, adapters, strict=True
-                )
+                MoeMlp(layer=layer, adapter=adapter)
+                for layer, adapter in zip(self.layers, adapters, strict=True)
             )
         )

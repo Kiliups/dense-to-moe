@@ -9,7 +9,7 @@ from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5DecoderLayer, Qw
 
 from moe.distill import WINDOW
 from moe.experts import NeuronProfile, cluster
-from moe.layer import Adapter, Moe
+from moe.layer import Adapter, Layer, Moe
 from moe.merge import merge
 from moe.samples import Sample
 from moe.storage import checkpoint_files
@@ -89,26 +89,18 @@ def tune_mtp(
     replay()
     (assignment,) = cluster(profiles=[profile.finish()], config=config)
     lengths = [window.shape[1] for window in inputs]
-    with RouterTrainer(
-        layer=layer,
-        assignment=assignment,
-        config=config,
-        steps=optimizer_steps(epochs=config.router_epochs, lengths=lengths),
-    ) as router:
+    draft = Layer(decoder=layer, assignment=assignment, config=config)
+    steps = optimizer_steps(epochs=config.router_epochs, lengths=lengths)
+    with RouterTrainer(layer=draft, steps=steps).installed() as router:
         for epoch in range(1, config.router_epochs + 1):
             replay()
             logger.info(
                 f"MTP router epoch {epoch}/{config.router_epochs}: error {router.epoch_error():.1%}"
             )
-    adapter = router.tuned.requires_grad_(requires_grad=False)
+    adapter = router.best_adapter()
     if config.layer_epochs:
-        with CorrectionTrainer(
-            layer=layer,
-            assignment=assignment,
-            config=config,
-            adapter=adapter,
-            steps=optimizer_steps(epochs=config.layer_epochs, lengths=lengths),
-        ) as trainer:
+        steps = optimizer_steps(epochs=config.layer_epochs, lengths=lengths)
+        with CorrectionTrainer(layer=draft, adapter=adapter, steps=steps).installed() as trainer:
             for epoch in range(1, config.layer_epochs + 1):
                 replay(trainer=trainer)
                 logger.info(

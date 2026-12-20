@@ -1,12 +1,12 @@
 import math
-from collections.abc import Iterable
-from typing import override
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from typing import Self, override
 
 import torch
 from torch.nn.functional import mse_loss
 
-from moe.layer import Adapter, MoeMlp, route
-from shared import MoeConfig
+from moe.layer import Adapter, Layer, MoeMlp, route
 
 BATCH_TOKENS = 512
 ROUTER_LEARNING_RATE = 3e-4
@@ -49,10 +49,9 @@ class _Trainer(MoeMlp):
 
 
 class RouterTrainer(_Trainer):
-    def __init__(
-        self, *, layer: torch.nn.Module, assignment: torch.Tensor, config: MoeConfig, steps: int
-    ) -> None:
-        super().__init__(layer=layer, assignment=assignment, config=config)
+    def __init__(self, *, layer: Layer, steps: int) -> None:
+        super().__init__(layer=layer)
+        config = layer.config
         down_proj = self.mlp.down_proj
         self.tuned = Adapter(
             hidden=down_proj.out_features, neurons=down_proj.in_features, experts=config.experts
@@ -79,11 +78,10 @@ class RouterTrainer(_Trainer):
             self.best_weight = self.tuned.router.weight.detach().clone()
         return error
 
-    @override
-    def remove(self) -> None:
-        super().remove()
-        with torch.no_grad():
-            self.tuned.router.weight.copy_(self.best_weight)
+    @torch.no_grad()
+    def best_adapter(self) -> Adapter:
+        self.tuned.router.weight.copy_(self.best_weight)
+        return self.tuned.requires_grad_(requires_grad=False)
 
     @override
     def forward(self, hidden: torch.Tensor) -> torch.Tensor:
@@ -105,22 +103,8 @@ class RouterTrainer(_Trainer):
 
 
 class CorrectionTrainer(_Trainer):
-    def __init__(
-        self,
-        *,
-        layer: torch.nn.Module,
-        assignment: torch.Tensor,
-        config: MoeConfig,
-        adapter: Adapter,
-        steps: int,
-    ) -> None:
-        super().__init__(
-            layer=layer,
-            assignment=assignment,
-            config=config,
-            adapter=adapter.requires_grad_(requires_grad=False),
-        )
-        self.tuned = adapter
+    def __init__(self, *, layer: Layer, adapter: Adapter, steps: int) -> None:
+        super().__init__(layer=layer, adapter=adapter.requires_grad_(requires_grad=False))
         self._optimize(
             parameters=[p.requires_grad_() for p in adapter.correction_parameters()],
             learning_rate=CORRECTION_LEARNING_RATE,
@@ -129,21 +113,23 @@ class CorrectionTrainer(_Trainer):
         self.dense = True
         self.frozen = False
         self._target = self._residual = torch.empty(0)
-        self._hooks = [
-            layer.register_forward_hook(self._stash_target),
-            layer.post_attention_layernorm.register_forward_pre_hook(self._stash_residual),
-        ]
-
-    def freeze(self) -> None:
-        self.tuned.requires_grad_(requires_grad=False)
-        self.frozen = True
-        del self.schedule
 
     @override
-    def remove(self) -> None:
-        super().remove()
-        for hook in self._hooks:
-            hook.remove()
+    @contextmanager
+    def installed(self) -> Iterator[Self]:
+        # The target and residual are decoder states outside the MLP.
+        decoder = self.layer.decoder
+        with (
+            super().installed(),
+            decoder.register_forward_hook(self._stash_target),
+            decoder.post_attention_layernorm.register_forward_pre_hook(self._stash_residual),
+        ):
+            yield self
+
+    def freeze(self) -> None:
+        self.adapter.requires_grad_(requires_grad=False)
+        self.frozen = True
+        del self.schedule
 
     def _stash_target(  # noqa: PLR0917
         self, _: torch.nn.Module, __: tuple[torch.Tensor, ...], output: torch.Tensor
@@ -163,6 +149,7 @@ class CorrectionTrainer(_Trainer):
             return super().forward(hidden)
         chunk = self.chunk(hidden=hidden)
         _, weights = self.choose(chunk=chunk)
+        # The MLP must add the difference to recover the dense hidden state.
         expected = self._target.float() - self._residual.float()
         self._target = self._residual = torch.empty(0)
         passed = torch.empty_like(expected)
@@ -171,6 +158,6 @@ class CorrectionTrainer(_Trainer):
                 moe = self.moe(chunk=chunk.select(rows=batch), weights=weights[batch])
                 self._relative_error(moe=moe, expected=expected[batch]).backward()
             passed[batch] = moe.detach()
-            torch.nn.utils.clip_grad_norm_(self.tuned.parameters(), MAX_GRAD_NORM)
+            torch.nn.utils.clip_grad_norm_(self.adapter.parameters(), MAX_GRAD_NORM)
             self._step()
         return passed.to(hidden.dtype)[None]
