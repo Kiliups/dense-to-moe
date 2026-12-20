@@ -11,8 +11,8 @@ active_experts = 4
 calibration_tokens = 5_000_000
 validation_tokens = 98_304
 error_tokens = 524_288
-router_epochs = 4
-layer_epochs = 2
+router_epochs = 2
+layer_epochs = 3
 distill_epochs = 3
 distill_patience = 2
 # Each 2048-token target can see up to this many preceding tokens.
