@@ -38,7 +38,7 @@ open_science = 512
 parallel = 2
 
 [h100]
-parallel = 10
+parallel = 16
 draft = 3
 
 [a100]
