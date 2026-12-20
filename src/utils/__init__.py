@@ -1,3 +1,3 @@
-from utils.constants import SHUFFLE_SEED
+from utils.constants import SEED
 
-__all__ = ["SHUFFLE_SEED"]
+__all__ = ["SEED"]

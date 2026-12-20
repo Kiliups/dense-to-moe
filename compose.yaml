@@ -13,6 +13,7 @@ services:
       - GPU=${GPU}
       - HF_TOKEN=${HF_TOKEN:-}
       - STORAGE_DIR=${STORAGE_DIR:?use make}
+      - COMMIT=${COMMIT}
     user: ${APP_UID:?use make}:${APP_GID:?use make}
     group_add:
       - ${DOCKER_GID:?use make}

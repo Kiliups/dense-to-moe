@@ -1,19 +1,44 @@
-model = "RedHatAI/Qwen3.8-27B-INT4"
+model = "Qwen/Qwen3.8-27B"
 context = 163840
 kv = "fp8_e4m3"
 min_p = 0.0
-shared = 1024
+# The 17408 neurons per layer not in an expert are shared: 17408 - 64 * 192 = 5120.
+experts = 64
+expert_width = 192
+active_experts = 4
+# Pin a previous calibration by its run directory name for reproducible comparisons.
+# calibration_run = "2026-12-13T13-46-40"
+calibration_tokens = 5_000_000
+validation_tokens = 98_304
+error_tokens = 524_288
+router_epochs = 4
+layer_epochs = 2
+distill_epochs = 3
+distill_patience = 2
+# Each 2048-token target can see up to this many preceding tokens.
+distill_prefix = 2048
+top1_weight = 0.1
+margin_weight = 0.1
+reconstruction_routing = true
+# With quant_epochs = 0, try moving one active expert per layer between the least
+# and most sensitive blocks. vLLM export requires a uniform k.
+quant_epochs = 4
+quant_batch_size = 16
+# GSQ quantizes at every width, RCO's 2 to 8 that vLLM runs, then RCO picks one per tensor group so
+# that the quantized weights average quant_target_bits. A single width skips RCO.
+quant_bits = [2, 3, 4, 5, 6, 7, 8]
+quant_target_bits = 4.0
 
 [samples]
-swe_rebench_v2 = 4
-facet_terminal = 8
-open_science = 256
+swe_rebench_v2 = 64
+facet_terminal = 64
+open_science = 512
 
 [v100]
 parallel = 2
 
 [h100]
-parallel = 20
+parallel = 16
 draft = 3
 
 [a100]

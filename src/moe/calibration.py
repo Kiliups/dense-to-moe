@@ -1,34 +1,37 @@
 import re
 import zipfile
 from pathlib import Path
-from typing import Any, ClassVar
 
 from huggingface_hub import hf_hub_download
 from inspect_ai import Task, task_with
 from inspect_ai.dataset import FieldSpec, hf_dataset
+from inspect_harbor._harbor.hub import HubClient
 from inspect_harbor._harbor.task import harbor
 
 from shared import MoeConfig, Phase, TaskRunner
 
 FACET_DIR = Path.home() / ".cache" / "facet"
+NFS_LOG_BUFFER = 32
+HARBOR_RETRIES = 6
 
 
 class Calibration(TaskRunner[MoeConfig]):
-    # The replay needs the exact token ids of every model call.
-    _eval_args: ClassVar[dict[str, Any]] = {
-        "log_model_api": True,
-        "extra_body": {"return_token_ids": True},
-    }
-
     def __init__(self, *, config: MoeConfig) -> None:
         self._config = config
+        self._eval_args = {
+            "log_model_api": True,
+            "extra_body": {"return_token_ids": True},
+            # Inspect rewrites the whole .eval archive on every flush.
+            "log_buffer": NFS_LOG_BUFFER if config.nfs else None,
+        }
 
     def _tasks(self) -> list[Phase]:
         return [Phase(tasks=[self._swe_rebench_v2, self._facet_terminal, self._open_science])]
 
     def _swe_rebench_v2(self) -> Task:
+        HubClient.retry_attempts = HARBOR_RETRIES
         return task_with(
-            harbor(package_name="ibragim-badertdinov/swe-rebench-v2.1-rl"),
+            harbor(package_name="ibragim-badertdinov/swe-rebench-v2.1-rl", n_tasks=100),
             name="swe_rebench_v2",
             solver=self._agent(),
         )
@@ -44,9 +47,11 @@ class Calibration(TaskRunner[MoeConfig]):
         tasks = FACET_DIR / "FACET-Terminal-Tasks"
         for config in tasks.glob("*/task.toml"):
             name = f'name = "facet-terminal/{config.parent.name}"'
-            config.write_text(
-                re.sub(r'^name = "FACET-Terminal"$', name, config.read_text(), flags=re.MULTILINE)
+            updated, count = re.subn(
+                r'^name = "FACET-Terminal"$', name, config.read_text(), flags=re.MULTILINE
             )
+            if count:
+                config.write_text(updated)
         return task_with(harbor(path=tasks), name="facet_terminal", solver=self._agent())
 
     def _open_science(self) -> Task:
