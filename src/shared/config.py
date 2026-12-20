@@ -1,9 +1,11 @@
+import json
 import os
 import subprocess
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
+from functools import cached_property
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -33,7 +35,20 @@ class Config:
     kv: str
     parallel: int
     draft: int | None = None
+    draft_model: str | None = None
     min_p: float = 0.0
+
+    @cached_property
+    def model_type(self) -> str:
+        return json.loads((Path(self.model) / "config.json").read_text())["model_type"]
+
+    @property
+    def is_muse(self) -> bool:
+        return self.model_type in {"muse_glimmer", "muse_glimmer_moe"}
+
+    @property
+    def served_name(self) -> str:
+        return "muse-glimmer-1.5-30b" if self.is_muse else "qwen3.8-27b"
 
 
 @dataclass(kw_only=True)
@@ -65,10 +80,18 @@ class MoeConfig(TaskConfig):
     margin_weight: float
     reconstruction_routing: bool
     calibration_run: str | None = None
-    quant_epochs: int  # of GSQ per layer, 0 skips quantizing the MoE
-    quant_batch_size: int  # calibration sequences per GSQ step
-    quant_bits: list[int]  # GSQ's widths, of which RCO picks one per tensor group if several
-    quant_target_bits: float  # RCO's average width of the quantized weights
+    draft_train_tokens: int = 0
+    expert_bits: int | None = None
+    quant_epochs: int = 0  # of GSQ per layer, 0 skips quantizing the MoE
+    quant_batch_size: int = 0  # calibration sequences per GSQ step
+    # GSQ's widths, of which RCO picks one per tensor group if several
+    quant_bits: list[int] = field(default_factory=list)
+    quant_target_bits: float = 0.0  # RCO's average width of the quantized weights
+
+    def same_model(self, *, run: Path) -> bool:
+        marker = run / "model_type"
+        # Runs before Muse support were all Qwen.
+        return (marker.read_text() if marker.exists() else "qwen3_5") == self.model_type
 
     def __post_init__(self) -> None:
         if min(self.calibration_tokens, self.validation_tokens, self.error_tokens) <= 0:
@@ -81,6 +104,8 @@ class MoeConfig(TaskConfig):
             raise ValueError("expert_width must be positive")
         if not 1 <= self.active_experts <= self.experts:
             raise ValueError("active_experts must be between 1 and experts")
+        if self.expert_bits not in {None, 4, 8}:
+            raise ValueError("expert_bits must be 4 or 8")
         if len(self.quant_bits) > 1 and not (
             min(self.quant_bits) < self.quant_target_bits < max(self.quant_bits)
         ):
@@ -94,7 +119,7 @@ def filesystem(*, path: Path) -> str:
 def load_config[T: Config](*, config: type[T]) -> T:
     name = config.__name__.removesuffix("Config").lower()
     values = tomllib.loads((CONFIG_DIR / f"{name}.toml").read_text())
-    shared = {key: value for key, value in values.items() if key not in {g.value for g in GPU}}
+    sections = (values, values.pop("models")[values.pop("profile")])
     load_dotenv(ROOT / ".env")
     gpu = GPU(os.environ["GPU"])
     storage = ROOT / os.environ["STORAGE_DIR"]
@@ -104,12 +129,26 @@ def load_config[T: Config](*, config: type[T]) -> T:
     data.mkdir(parents=True, exist_ok=True)
     log_to(path=log / "console.log")
     logger.info("commit: %s", os.environ["COMMIT"])
-    values = {**shared, **values.get(gpu.value, {})}
+    values = {
+        key: value
+        for section in sections
+        for key, value in (section | section.get(gpu.value, {})).items()
+        if key not in {g.value for g in GPU}
+    }
     if config is MoeConfig:
         values["nfs"] = filesystem(path=storage) in {"nfs", "nfs4"}
     values["model"] = _resolve_model(
         model=values["model"], storage=storage, nfs=values.get("nfs", False)
     )
+    if values.get("draft_model") and (values.get("draft") or values.get("draft_train_tokens")):
+        tuned = Path(values["model"]).with_name("dflash")
+        values["draft_model"] = (
+            str(tuned)
+            if tuned.is_dir()
+            else _resolve_model(
+                model=values["draft_model"], storage=storage, nfs=values.get("nfs", False)
+            )
+        )
     loaded = config(**values, gpu=gpu, log=log, data=data)
     print_config(config=loaded)
     return loaded

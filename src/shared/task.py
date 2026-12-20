@@ -27,7 +27,7 @@ from rich.console import Console
 from rich.progress import track
 
 from shared.config import Config, TaskConfig
-from shared.server import BASE_URL, MODEL_NAME, serve_model
+from shared.server import BASE_URL, serve_model
 from utils import SEED
 from utils.log import logger, report, tidy_inspect_output
 
@@ -114,7 +114,7 @@ class TaskRunner[C: TaskConfig](ABC):
     def run(self) -> list[EvalLog]:
         if not self._prepared_tasks:
             raise RuntimeError("No tasks left to run; all of them failed to build")
-        model = f"vllm/{MODEL_NAME}"
+        model = f"vllm/{self._config.served_name}"
         set_model_info(model, ModelInfo(context_length=self._config.context))
         logs = []
         for number, (config, tasks) in enumerate(self._prepared_tasks, start=1):

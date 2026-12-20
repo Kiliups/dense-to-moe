@@ -1,11 +1,7 @@
-model = "Qwen/Qwen3.8-27B"
+profile = "qwen" # qwen or muse
 context = 163840
 kv = "fp8_e4m3"
 min_p = 0.0
-# The 17408 neurons per layer not in an expert are shared: 17408 - 64 * 192 = 5120.
-experts = 64
-expert_width = 192
-active_experts = 4
 # Pin a previous calibration by its run directory name for reproducible comparisons.
 # calibration_run = "2026-12-13T13-46-40"
 calibration_tokens = 5_000_000
@@ -20,6 +16,15 @@ distill_prefix = 2048
 top1_weight = 0.1
 margin_weight = 0.1
 reconstruction_routing = true
+
+[models.qwen]
+model = "Qwen/Qwen3.8-27B"
+# The 17408 neurons per layer not in an expert are shared: 17408 - 64 * 192 = 5120.
+experts = 64
+expert_width = 192
+active_experts = 4
+h100.draft = 3
+a100.draft = 3
 # With quant_epochs = 0, try moving one active expert per layer between the least
 # and most sensitive blocks. vLLM export requires a uniform k.
 quant_epochs = 4
@@ -28,6 +33,20 @@ quant_batch_size = 16
 # that the quantized weights average quant_target_bits. A single width skips RCO.
 quant_bits = [2, 3, 4, 5, 6, 7, 8]
 quant_target_bits = 4.0
+
+[models.muse]
+model = "meta-models/Muse-Glimmer-1.5-30B"
+# The 19968 neurons per layer not in an expert are shared: 19968 - 64 * 216 = 6144.
+experts = 64
+expert_width = 248
+active_experts = 6
+draft_model = "meta-models/Muse-Glimmer-1.5-30B-assistant"
+h100.draft = 15
+a100.draft = 15
+# Tune the DFlash-2 input projection on this many calibration tokens.
+draft_train_tokens = 65_536
+# Grouped round-to-nearest expert weights for vLLM. Omit for BF16 Transformers export.
+expert_bits = 4
 
 [samples]
 swe_rebench_v2 = 64
@@ -39,9 +58,7 @@ parallel = 2
 
 [h100]
 parallel = 16
-draft = 3
 
 [a100]
 tensor_parallel = 4
 parallel = 32
-draft = 3

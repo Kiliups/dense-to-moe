@@ -8,10 +8,12 @@ from typing import Any
 
 import numpy as np
 import torch
+from compressed_tensors.compressors.pack_quantized.helpers import pack_to_int32
 from safetensors import safe_open
 from safetensors.torch import save_file
 
-from moe.layer import Adapter
+from moe.layer import Adapter, Moe
+from moe.merge import merge
 from moe.quant import GROUP_SIZE
 from moe.storage import checkpoint_files
 from shared import MoeConfig
@@ -60,6 +62,88 @@ def export(*, adapters: list[Adapter], mtp: dict[str, torch.Tensor], config: Moe
     tensors = _tensors(adapters=adapters, mtp=mtp, targets=targets, config=config)
     _write_shards(tensors=tensors, out=out)
     model["quantization_config"] = _quantization_config(targets=targets)
+    _write_metadata(source=source, out=out, model=model)
+
+
+def export_muse(*, moe: Moe, adapters: list[Adapter]) -> None:
+    config = moe.config
+    source = Path(config.model)
+    out = config.data / "model"
+    out.mkdir(exist_ok=True)
+    model = json.loads((source / "config.json").read_text())
+    architecture = "MuseGlimmerMoeForConditionalGeneration"
+    model["architectures"] = [architecture]
+    model["model_type"] = "muse_glimmer_moe"
+    model["auto_map"] = {"AutoConfig": "muse.MuseGlimmerMoeConfig"}
+    text = model["text_config"]
+    text.update(
+        hidden_act=text["hidden_activation"],
+        num_experts=config.experts,
+        num_experts_per_tok=config.active_experts,
+        layer_top_k=[adapter.active or config.active_experts for adapter in adapters],
+        moe_intermediate_size=config.expert_width,
+        shared_expert_intermediate_size=text["intermediate_size"]
+        - config.experts * config.expert_width,
+        norm_topk_prob=True,
+    )
+    targets: Targets = defaultdict(list)
+    _write_shards(tensors=_muse_tensors(moe=moe, adapters=adapters, targets=targets), out=out)
+    if targets:
+        model["quantization_config"] = _quantization_config(targets=targets)
+    else:
+        model["auto_map"]["AutoModelForImageTextToText"] = f"muse.{architecture}"
+    shutil.copy(Path(__file__).with_name("muse.py"), out)
+    _write_metadata(source=source, out=out, model=model)
+
+
+def _muse_tensors(
+    *, moe: Moe, adapters: list[Adapter], targets: Targets
+) -> Iterator[tuple[str, torch.Tensor]]:
+    config = moe.config
+    routed = config.experts * config.expert_width
+    layers = zip(moe.layers, adapters, strict=True)
+    for index, (layer, adapter) in enumerate(layers):
+        mlp = layer.decoder.mlp
+        merge(mlp=mlp, assignment=layer.assignment, adapter=adapter, experts=config.experts)
+        prefix = f"model.language_model.layers.{index}.mlp"
+        router = adapter.router.weight.detach().cpu().bfloat16()
+        active = adapter.active or config.active_experts
+        if bits := config.expert_bits:
+            weights = {"gate.weight": router}
+            for name in PROJECTIONS:
+                packed, scale = _quantize(weight=getattr(mlp, name).weight, bits=bits)
+                weights[f"{name}.weight_packed"] = packed
+                weights[f"{name}.weight_scale"] = scale
+            experts = _experts(
+                prefix=prefix, weights=weights, config=config, bits=bits, active=active
+            )
+            for name, tensor in experts:
+                if name.endswith(".weight_packed"):
+                    targets[bits].append(name.removesuffix(".weight_packed"))
+                yield name, tensor
+            continue
+        yield f"{prefix}.gate.weight", router
+        yield f"{prefix}.shared_expert_gate.weight", router.new_zeros(1, router.shape[1])
+        gate, up, down = (getattr(mlp, name).weight.detach().cpu() for name in PROJECTIONS)
+        shape = (config.experts, config.expert_width)
+        yield (
+            f"{prefix}.experts.gate_up_proj",
+            torch.cat([weight[:routed].unflatten(0, shape) for weight in (gate, up)], dim=1),
+        )
+        yield (
+            f"{prefix}.experts.down_proj",
+            down[:, :routed].unflatten(1, shape).transpose(0, 1).contiguous() * active,
+        )
+        if routed < len(gate):
+            yield f"{prefix}.shared_expert.gate_proj.weight", gate[routed:]
+            yield f"{prefix}.shared_expert.up_proj.weight", up[routed:]
+            yield f"{prefix}.shared_expert.down_proj.weight", down[:, routed:].contiguous() * 2
+    for name, weight in moe.model.state_dict().items():
+        if not (name.startswith("model.language_model.layers.") and ".mlp." in name):
+            yield name, weight.cpu()
+
+
+def _write_metadata(*, source: Path, out: Path, model: dict[str, Any]) -> None:
     for name in FILES:
         if (source / name).is_file():
             shutil.copyfile(source / name, out / name)
@@ -166,8 +250,21 @@ def _pack(*, packed: torch.Tensor, shape: torch.Tensor, bits: int) -> torch.Tens
     return torch.from_numpy(np.packbits(rows, axis=1, bitorder="little").view(np.int32))
 
 
+def _quantize(*, weight: torch.Tensor, bits: int) -> tuple[torch.Tensor, torch.Tensor]:
+    groups = weight.detach().unflatten(-1, (-1, GROUP_SIZE))
+    limit = (1 << (bits - 1)) - 1
+    scale = (groups.abs().amax(dim=-1) / limit).clamp_min_(torch.finfo(weight.dtype).tiny)
+    codes = (groups.float() / scale.unsqueeze(-1)).round_().clamp_(-limit, limit).to(torch.int8)
+    return pack_to_int32(codes.flatten(-2), bits).cpu(), scale.cpu()
+
+
 def _experts(
-    *, prefix: str, weights: dict[str, torch.Tensor], config: MoeConfig, bits: int | None = None
+    *,
+    prefix: str,
+    weights: dict[str, torch.Tensor],
+    config: MoeConfig,
+    bits: int | None = None,
+    active: int | None = None,
 ) -> Iterator[tuple[str, torch.Tensor]]:
     router = weights["gate.weight"]
     hidden = router.shape[1]
@@ -182,7 +279,7 @@ def _experts(
             continue
         expert = "shared_expert" if shared else f"experts.{index}"
         # vLLM gates the shared expert by sigmoid(0) = 0.5 and normalizes the routed weights to 1.
-        factor = 2 if shared else config.active_experts
+        factor = 2 if shared else active or config.active_experts
         for projection in PROJECTIONS:
             name = f"{prefix}.{expert}.{projection}"
             down = projection == "down_proj"

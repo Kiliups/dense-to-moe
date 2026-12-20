@@ -3,7 +3,12 @@ import gc
 from collections.abc import Callable, Iterator, Sequence
 
 import torch
-from transformers import AutoModelForCausalLM, DynamicCache, PreTrainedModel
+from transformers import (
+    AutoModelForCausalLM,
+    AutoModelForImageTextToText,
+    DynamicCache,
+    PreTrainedModel,
+)
 
 from moe.samples import Sample
 from shared import GPU, MoeConfig
@@ -20,13 +25,17 @@ def _stop_forward(_: torch.nn.Module, __: tuple[torch.Tensor, ...]) -> None:
     raise _StopForwardError
 
 
+def model_class(*, config: MoeConfig) -> type:
+    return AutoModelForImageTextToText if config.is_muse else AutoModelForCausalLM
+
+
 def load_model(*, config: MoeConfig) -> PreTrainedModel:
     gc.collect()  # accelerate's hooks keep a previous model alive in reference cycles
     if config.gpu is GPU.H100:
         # cuDNN compiles kernels outside the allocator as the KV cache changes shape.
         torch.backends.cuda.enable_cudnn_sdp(enabled=False)
     torch._C._accelerator_setAllocatorSettings("expandable_segments:True")  # noqa: SLF001
-    return AutoModelForCausalLM.from_pretrained(
+    return model_class(config=config).from_pretrained(
         config.model, dtype=torch.bfloat16, device_map="auto"
     )
 

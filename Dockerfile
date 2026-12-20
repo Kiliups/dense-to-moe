@@ -29,13 +29,14 @@ WORKDIR /app
 COPY pyproject.toml uv.lock ./
 ENV UV_LINK_MODE=copy
 RUN --mount=type=cache,target=/home/app/.cache/uv \
-    uv sync --locked --no-dev --extra "$COMPUTE_CAPABILITY"
+    uv sync --locked --no-dev --no-install-project --extra "$COMPUTE_CAPABILITY"
 # GSQ and RCO are no packages, so moe.quant imports their code from here, at the commits it was
 # written against.
 ADD https://github.com/IST-DASLab/GSQ.git#03fc16484c369e3127225615d5e03e8d3a6043e3 /opt/gsq
 ADD https://github.com/IST-DASLab/RCO.git#9a1e09c07d468109cbe60a1b87d5036034a79d10 /opt/rco
 COPY config config
 COPY src src
+RUN uv sync --locked --no-dev --extra "$COMPUTE_CAPABILITY" --no-build-isolation
 
 ENV PATH=/app/.venv/bin:$PATH
 ENV PYTHONPATH=/app/src:/opt/gsq:/opt/rco/src

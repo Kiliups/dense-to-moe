@@ -2,14 +2,15 @@ import sys
 
 import torch
 from accelerate import init_empty_weights
-from transformers import AutoConfig, AutoModelForCausalLM
+from transformers import AutoConfig
 
 from moe.calibration import Calibration
+from moe.dflash import tune_dflash
 from moe.evaluate import Evaluator
 from moe.experts import find_experts, load_experts, save_experts
-from moe.export import export
+from moe.export import export, export_muse
 from moe.layer import Moe
-from moe.model import load_model
+from moe.model import load_model, model_class
 from moe.mtp import tune_mtp
 from moe.quant.quantize import quantize
 from moe.samples import split_samples
@@ -20,6 +21,7 @@ from utils.log import logger
 
 def main() -> None:
     config = load_config(config=MoeConfig)
+    (config.log / "model_type").write_text(config.model_type)
     _log_active_parameters(config=config)
     resume_experts = "--resume-experts" in sys.argv
     if not (config.calibration_run or resume_experts or "--resume" in sys.argv):
@@ -37,7 +39,12 @@ def main() -> None:
     adapters = tune(moe=moe, samples=samples, evaluator=evaluator)
     torch.save([adapter.state_dict() for adapter in adapters], config.data / "adapters.pt")
     evaluator.save()
-    if config.quant_epochs > 0:
+    if config.is_muse:
+        if config.draft_train_tokens:
+            logger.info("tuning DFlash")
+            tune_dflash(moe=moe, adapters=adapters, samples=samples.train)
+        export_muse(moe=moe, adapters=adapters)
+    elif config.quant_epochs > 0:
         logger.info("tuning MTP")
         mtp = tune_mtp(moe=moe, adapters=adapters, samples=samples.train)
         del model, moe, evaluator  # GSQ and RCO load their own copies of the model.
@@ -49,9 +56,11 @@ def main() -> None:
 
 def _log_active_parameters(*, config: MoeConfig) -> None:
     with init_empty_weights():
-        model = AutoModelForCausalLM.from_config(AutoConfig.from_pretrained(config.model))
-    total = sum(parameter.numel() for parameter in model.parameters())
-    layers = model.model.layers
+        model = model_class(config=config).from_config(AutoConfig.from_pretrained(config.model))
+    decoder = model.get_decoder()
+    total = sum(parameter.numel() for parameter in decoder.parameters())
+    total += model.lm_head.weight.numel()
+    layers = decoder.layers
     mlp = layers[0].mlp
     hidden, neurons = mlp.down_proj.out_features, mlp.down_proj.in_features
     if config.experts * config.expert_width > neurons:

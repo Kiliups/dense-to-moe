@@ -7,3 +7,5 @@ dist/
 logs/
 data/
 .cache/
+build/
+*.egg-info/

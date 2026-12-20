@@ -113,16 +113,19 @@ class CorrectionTrainer(_Trainer):
         self.dense = True
         self.frozen = False
         self._target = self._residual = torch.empty(0)
+        # Muse normalizes the MLP output before adding it to the residual.
+        self._post_norm = getattr(layer.decoder, "post_feedforward_layernorm", torch.nn.Identity())
 
     @override
     @contextmanager
     def installed(self) -> Iterator[Self]:
         # The target and residual are decoder states outside the MLP.
         decoder = self.layer.decoder
+        pre_norm = getattr(decoder, "pre_feedforward_layernorm", decoder.post_attention_layernorm)
         with (
             super().installed(),
             decoder.register_forward_hook(self._stash_target),
-            decoder.post_attention_layernorm.register_forward_pre_hook(self._stash_residual),
+            pre_norm.register_forward_pre_hook(self._stash_residual),
         ):
             yield self
 
@@ -156,7 +159,7 @@ class CorrectionTrainer(_Trainer):
         for batch in self._shuffled_batches(rows=len(expected)):
             with torch.enable_grad():
                 moe = self.moe(chunk=chunk.select(rows=batch), weights=weights[batch])
-                self._relative_error(moe=moe, expected=expected[batch]).backward()
+                self._relative_error(moe=self._post_norm(moe), expected=expected[batch]).backward()
             passed[batch] = moe.detach()
             torch.nn.utils.clip_grad_norm_(self.adapter.parameters(), MAX_GRAD_NORM)
             self._step()

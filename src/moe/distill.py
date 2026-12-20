@@ -75,6 +75,15 @@ def distill(*, moe: Moe, adapters: list[Adapter], samples: Samples, evaluator: E
         best_path.unlink()
 
 
+def _logits(*, model: PreTrainedModel, hidden: torch.Tensor) -> torch.Tensor:
+    logits = model.lm_head(hidden)
+    if model.config.model_type == "muse_glimmer":
+        text = model.config.text_config
+        cap = text.final_logit_softcapping
+        logits = torch.tanh(logits * text.output_multiplier / cap) * cap
+    return logits
+
+
 def _windows(*, model: PreTrainedModel, samples: list[Sample], prefix: int) -> list[_Window]:
     spans = [
         (tokens[offset - min(offset, prefix) : offset + WINDOW], min(offset, prefix))
@@ -89,7 +98,9 @@ def _windows(*, model: PreTrainedModel, samples: list[Sample], prefix: int) -> l
             hidden = model.model(input_ids=input_ids, use_cache=False).last_hidden_state[
                 0, context:
             ]
-            teacher = [dense_top(logits=model.lm_head(part)) for part in hidden.split(PART)]
+            teacher = [
+                dense_top(logits=_logits(model=model, hidden=part)) for part in hidden.split(PART)
+            ]
             teacher = [(top.cpu(), indices.cpu()) for top, indices in teacher]
             windows.append(_Window(tokens=tokens, prefix=context, teacher=teacher))
             progress.update(bar, advance=len(tokens))
@@ -128,7 +139,7 @@ def _train_epoch(
             loss, window_kl = sum(
                 checkpoint(
                     _loss,
-                    lm_head=model.lm_head,
+                    model=model,
                     hidden=part,
                     top=top.to(model.device),
                     indices=indices.to(model.device),
@@ -146,13 +157,13 @@ def _train_epoch(
 
 def _loss(
     *,
-    lm_head: torch.nn.Module,
+    model: PreTrainedModel,
     hidden: torch.Tensor,
     top: torch.Tensor,
     indices: torch.Tensor,
     config: MoeConfig,
 ) -> torch.Tensor:
-    log = lm_head(hidden).float().log_softmax(-1)
+    log = _logits(model=model, hidden=hidden).float().log_softmax(-1)
     divergence = kl(log=log, top=top, indices=indices).sum()
     winner = indices[:, 0]
     loss = divergence + config.top1_weight * torch.nn.functional.nll_loss(

@@ -70,3 +70,10 @@ known-first-party = ["benchmark", "moe", "shared", "utils"]
 
 [tool.ruff.lint.pylint]
 max-positional-args = 0
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project.entry-points."vllm.general_plugins"]
+muse_glimmer_moe = "moe:register"

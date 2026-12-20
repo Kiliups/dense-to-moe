@@ -26,7 +26,7 @@ class Samples:
 
 
 def split_samples(*, config: MoeConfig) -> Samples:
-    source = _source(log=config.log, run=config.calibration_run)
+    source = _source(config=config)
     conversations = _conversations(source=source)
     pools = {task: sorted(ids) for task, ids in sorted(conversations.items())}
     for ids in pools.values():
@@ -53,11 +53,14 @@ def split_samples(*, config: MoeConfig) -> Samples:
     return Samples(**splits)
 
 
-def _source(*, log: Path, run: str | None) -> Path:
+def _source(*, config: MoeConfig) -> Path:
+    log, run = config.log, config.calibration_run
     if not run and (log / "inspect").is_dir():
         return log / "inspect"
     runs = (
-        path for path in log.parents[1].glob("*/*/inspect") if not run or path.parent.name == run
+        path
+        for path in log.parents[1].glob("*/*/inspect")
+        if (not run or path.parent.name == run) and config.same_model(run=path.parent)
     )
     if source := max(runs, key=lambda path: path.parent.name, default=None):
         return source

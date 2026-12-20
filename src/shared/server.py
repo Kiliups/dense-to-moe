@@ -13,7 +13,6 @@ from urllib.request import urlopen
 from shared.config import GPU, Config
 from utils.log import logger
 
-MODEL_NAME = "qwen3.8-27b"
 PORT = 8000
 BASE_URL = f"http://localhost:{PORT}/v1"
 POLL_SECONDS = 5
@@ -101,12 +100,12 @@ def _build_command(*, config: Config) -> list[str]:
         "serve",
         config.model,
         "--served-model-name",
-        MODEL_NAME,
+        config.served_name,
         "--port",
         str(PORT),
-        # The V100 has no BF16, so all GPUs use FP16 to stay comparable.
+        # Keep Qwen comparable with V100 runs, which require FP16.
         "--dtype",
-        "half",
+        "bfloat16" if config.is_muse and config.gpu is not GPU.V100 else "half",
         "--kv-cache-dtype",
         config.kv,
         "--cpu-offload-gb",
@@ -120,10 +119,10 @@ def _build_command(*, config: Config) -> list[str]:
         "--tensor-parallel-size",
         str(config.tensor_parallel),
         "--reasoning-parser",
-        "qwen3",
+        "muse_glimmer" if config.is_muse else "qwen3",
         "--enable-auto-tool-choice",
         "--tool-call-parser",
-        "qwen3_coder",
+        "muse_glimmer" if config.is_muse else "qwen3_coder",
         "--trust-remote-code",
         "--language-model-only",
     ]
@@ -131,15 +130,16 @@ def _build_command(*, config: Config) -> list[str]:
     if config.tensor_parallel > 1:
         # Splitting a 192-neuron expert across four GPUs would cut its 64-neuron scale groups.
         model = json.loads((Path(config.model) / "config.json").read_text())
-        if model.get("model_type") == "qwen3_5_moe":
+        if model.get("model_type") in {"qwen3_5_moe", "muse_glimmer_moe"}:
             command.append("--enable-expert-parallel")
     command += ["--override-generation-config", json.dumps({"min_p": config.min_p})]
     if config.draft is not None:
-        speculative = {
-            "method": "mtp",
-            "num_speculative_tokens": config.draft,
-            "kv_cache_dtype": config.kv,
-        }
+        speculative = (
+            {"method": "dflash", "model": config.draft_model}
+            if config.is_muse
+            else {"method": "mtp", "kv_cache_dtype": config.kv}
+        )
+        speculative["num_speculative_tokens"] = config.draft
         if config.gpu is GPU.V100:
             # The drafter's CUDA graphs would take the memory that its full-context KV cache needs.
             speculative["enforce_eager"] = True

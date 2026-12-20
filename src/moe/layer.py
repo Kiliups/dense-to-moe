@@ -166,7 +166,7 @@ class Moe:
 
     @property
     def layers(self) -> list[Layer]:
-        decoders = self.model.model.layers
+        decoders = self.model.get_decoder().layers
         return [
             Layer(decoder=decoder, assignment=assignment, config=self.config)
             for decoder, assignment in zip(decoders, self.assignments, strict=True)

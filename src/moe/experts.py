@@ -29,7 +29,7 @@ def find_experts(
 def _profile(*, model: PreTrainedModel, samples: list[Sample], config: MoeConfig) -> list[Profile]:
     profiles = [
         NeuronProfile(mlp=layer.mlp, reconstruction=config.reconstruction_routing)
-        for layer in model.model.layers
+        for layer in model.get_decoder().layers
     ]
     feed(model=model, samples=samples, description="replaying")
     return [profile.finish() for profile in profiles]
@@ -146,7 +146,11 @@ def save_experts(*, assignments: list[torch.Tensor], config: MoeConfig) -> None:
 
 
 def load_experts(*, config: MoeConfig) -> list[torch.Tensor] | None:
-    runs = config.log.parents[1].glob("*/*/experts.pt")
+    runs = (
+        path
+        for path in config.log.parents[1].glob("*/*/experts.pt")
+        if config.same_model(run=path.parent)
+    )
     if not (path := max(runs, key=lambda path: path.parent.name, default=None)):
         sys.exit("--resume-experts found no experts")
     previous = path.with_name("splits.json")
