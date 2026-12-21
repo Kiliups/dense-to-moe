@@ -67,14 +67,18 @@ class Chunk:
     inputs: torch.Tensor
     gate: torch.Tensor
     up: torch.Tensor
-    activations: torch.Tensor
+    act_fn: torch.nn.Module
+
+    @cached_property
+    def activations(self) -> torch.Tensor:
+        return self.act_fn(self.gate) * self.up
 
     def select(self, *, rows: torch.Tensor) -> "Chunk":
         return Chunk(
             inputs=self.inputs[rows],
             gate=self.gate[rows],
             up=self.up[rows],
-            activations=self.activations[rows],
+            act_fn=self.act_fn,
         )
 
 
@@ -113,7 +117,7 @@ class MoeMlp(torch.nn.Module):
     def chunk(self, *, hidden: torch.Tensor) -> Chunk:
         inputs = hidden[0]
         gate, up = self.mlp.gate_proj(hidden)[0], self.mlp.up_proj(hidden)[0]
-        return Chunk(inputs=inputs, gate=gate, up=up, activations=self.mlp.act_fn(gate) * up)
+        return Chunk(inputs=inputs, gate=gate, up=up, act_fn=self.mlp.act_fn)
 
     def scores(self, *, activations: torch.Tensor) -> torch.Tensor:
         if self.reconstruction:
@@ -133,11 +137,15 @@ class MoeMlp(torch.nn.Module):
         return route(scores=scores, active=self.active, weighted=False)
 
     def moe(self, *, chunk: Chunk, weights: torch.Tensor) -> torch.Tensor:
-        activations = chunk.activations
         if self.adapter:
             gate, up = self.adapter.expert_correction(inputs=chunk.inputs)
             corrected = self.mlp.act_fn(chunk.gate.float() + gate) * (chunk.up.float() + up)
-            activations = corrected.to(activations.dtype)
+            activations = corrected.to(chunk.gate.dtype)
+        else:
+            activations = chunk.activations
+        return self.project(activations=activations, weights=weights)
+
+    def project(self, *, activations: torch.Tensor, weights: torch.Tensor) -> torch.Tensor:
         expert_weights = pad(weights, (0, 1), value=1.0)
         kept = activations * expert_weights[:, self.neuron_experts].to(activations.dtype)
         output = self.mlp.down_proj(kept).float()

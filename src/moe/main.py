@@ -5,6 +5,7 @@ from accelerate import init_empty_weights
 from transformers import AutoConfig, AutoModelForCausalLM
 
 from moe.calibration import Calibration
+from moe.checkpoint import save
 from moe.evaluate import Evaluator
 from moe.experts import find_experts, load_experts, save_experts
 from moe.export import export
@@ -32,14 +33,17 @@ def main() -> None:
     save_experts(assignments=assignments, config=config)
     moe = Moe(model=model, assignments=assignments, config=config)
     evaluator = Evaluator(moe=moe, samples=samples.test)
-    evaluator.measure(step="perfect router")
     logger.info("tuning")
-    adapters = tune(moe=moe, samples=samples, evaluator=evaluator)
-    torch.save([adapter.state_dict() for adapter in adapters], config.data / "adapters.pt")
+    adapters = tune(moe=moe, samples=samples, evaluator=evaluator, resume=resume_experts)
     evaluator.save()
     if config.quant_epochs > 0:
-        logger.info("tuning MTP")
-        mtp = tune_mtp(moe=moe, adapters=adapters, samples=samples.train)
+        path = config.data / "mtp.pt"
+        if path.is_file():
+            mtp = torch.load(path, map_location="cpu", weights_only=True)
+        else:
+            logger.info("tuning MTP")
+            mtp = tune_mtp(moe=moe, adapters=adapters, samples=samples.train)
+            save(path=path, value=mtp)
         del model, moe, evaluator  # GSQ and RCO load their own copies of the model.
         logger.info("quantizing")
         quantize(assignments=assignments, adapters=adapters, samples=samples, config=config)

@@ -6,10 +6,14 @@ from functools import partial
 from itertools import accumulate, batched
 from statistics import fmean
 
+import torch
+from accelerate.utils import get_max_memory
+
+from moe.checkpoint import checkpoint, fingerprint, restore
 from moe.distill import WINDOW, distill
 from moe.evaluate import Evaluator
 from moe.layer import RANK, Adapter, Moe, install_all
-from moe.model import feed
+from moe.model import Replay, feed
 from moe.samples import Sample, Samples
 from moe.trainers import CorrectionTrainer, RouterTrainer, optimizer_steps
 from shared import MoeConfig
@@ -19,22 +23,33 @@ BLOCK_LAYERS = 16
 ROUTER_TOKENS = 2_000_000
 
 
-def tune(*, moe: Moe, samples: Samples, evaluator: Evaluator) -> list[Adapter]:
+def tune(
+    *, moe: Moe, samples: Samples, evaluator: Evaluator, resume: bool = False
+) -> list[Adapter]:
     config = moe.config
     moe.model.requires_grad_(requires_grad=False)
-    router_samples = _first_samples(samples=samples.train, tokens=ROUTER_TOKENS)
-    adapters = _train_routers(moe=moe, samples=router_samples)
-    evaluator.measure(step="trained router", adapters=adapters)
-    if config.layer_epochs > 0:
+    key = fingerprint(moe=moe, samples=samples)
+    adapters = restore(evaluator=evaluator, key=key) if resume else None
+    if adapters is None:
+        evaluator.measure(step="perfect router")
+        router_samples = _first_samples(
+            samples=samples.train, tokens=min(ROUTER_TOKENS, config.calibration_tokens)
+        )
+        adapters = _train_routers(moe=moe, samples=router_samples)
+        evaluator.measure(step="trained router", adapters=adapters)
+        checkpoint(evaluator=evaluator, adapters=adapters, key=key)
+    if config.layer_epochs > 0 and "layer correction" not in evaluator.steps:
         _shift_capacity(
             adapters=adapters, samples=samples.validation, evaluator=evaluator, config=config
         )
         _train_corrections(moe=moe, adapters=adapters, samples=samples.train)
         evaluator.measure(step="layer correction", adapters=adapters)
-    if config.distill_epochs > 0:
+        checkpoint(evaluator=evaluator, adapters=adapters, key=key)
+    if config.distill_epochs > 0 and "distillation" not in evaluator.steps:
         distill(moe=moe, adapters=adapters, samples=samples, evaluator=evaluator)
         evaluator.measure(step="distillation", adapters=adapters)
         _compare_context(adapters=adapters, samples=samples, evaluator=evaluator, config=config)
+        checkpoint(evaluator=evaluator, adapters=adapters, key=key)
     return adapters
 
 
@@ -95,12 +110,36 @@ def _shift_capacity(
     (config.log / "sensitivity.json").write_text(json.dumps(allocation, indent=2))
 
 
+def _correction_cache(*, moe: Moe, tokens: int) -> torch.Tensor | None:
+    model = moe.model.model
+    hidden = model.embed_tokens.weight
+    size = 2 * tokens * hidden.shape[1] * hidden.element_size()
+    if len(model.layers) <= BLOCK_LAYERS:
+        return None
+    if size > get_max_memory().get("cpu", 0) // 2:
+        logger.warning("Not enough free host RAM for correction inputs. Replaying frozen layers.")
+        return None
+    # Each block reuses the first block's mask layout and local KV cache indices.
+    types = model.config.layer_types
+    if any(kind != types[i % BLOCK_LAYERS] for i, kind in enumerate(types)):
+        return None
+    logger.info("caching correction inputs in %.1f GiB of host RAM", size / 2**30)
+    return torch.empty((2, tokens, hidden.shape[1]), dtype=hidden.dtype, device="cpu")
+
+
 def _train_corrections(*, moe: Moe, adapters: list[Adapter], samples: list[Sample]) -> None:
     config, layers = moe.config, moe.layers
-    steps = optimizer_steps(epochs=config.layer_epochs, lengths=_lengths(samples=samples))
+    lengths = _lengths(samples=samples)
+    steps = optimizer_steps(epochs=config.layer_epochs, lengths=lengths)
+    states = _correction_cache(moe=moe, tokens=sum(lengths))
     trainers: list[CorrectionTrainer] = []
-    modes = [partial(_set_dense, trainers=trainers, dense=dense) for dense in (True, False)]
+    backbone = moe.model.model
+    decoders = backbone.layers
     with ExitStack() as stack:
+        # Keep the raw residual stream at block boundaries. KV indices are local to the slice.
+        stack.callback(setattr, backbone, "layers", decoders)
+        stack.callback(setattr, backbone, "norm", backbone.norm)
+        backbone.norm = torch.nn.Identity()
         for block in batched(range(len(layers)), BLOCK_LAYERS):
             active = [
                 CorrectionTrainer(layer=layers[index], adapter=adapters[index], steps=steps)
@@ -109,19 +148,30 @@ def _train_corrections(*, moe: Moe, adapters: list[Adapter], samples: list[Sampl
             stack.enter_context(install_all(mlps=active))
             trainers += active
             after = block[-1] + 1
+            start = block[0] if states is not None else 0
+            backbone.layers = decoders[start:after]
+            dense = Replay(prepare=partial(_set_dense, trainers=trainers, dense=True))
+            routed = Replay(prepare=partial(_set_dense, trainers=trainers, dense=False))
+            if states is not None and start:
+                dense.inputs, routed.inputs = states
+                for index, decoder in enumerate(backbone.layers):
+                    attention = getattr(decoder, "linear_attn", None) or decoder.self_attn
+                    stack.callback(setattr, attention, "layer_idx", attention.layer_idx)
+                    attention.layer_idx = index
             label = f"correction layers {block[0]}-{block[-1]}"
+            replay = partial(feed, model=moe.model, samples=samples)
             for epoch in range(1, config.layer_epochs + 1):
-                feed(
-                    model=moe.model,
-                    samples=samples,
-                    description=f"tuning {label}",
-                    modes=modes,
-                    stop_before=layers[after].decoder if after < len(layers) else None,
-                )
+                if states is not None and after < len(layers) and epoch == config.layer_epochs:
+                    dense.outputs = states[0]
+                replay(description=f"tuning {label}", streams=[dense, routed])
                 mean = fmean(trainer.epoch_error() for trainer in active)
                 logger.info(f"{label} epoch {epoch}/{config.layer_epochs}: layer error {mean:.1%}")
             for trainer in active:
                 trainer.freeze()
+            # Training outputs used changing weights. Replay once with the final adapters.
+            if states is not None and after < len(layers):
+                routed.outputs = states[1]
+                replay(description=f"replaying {label}", streams=[routed])
 
 
 def _set_dense(*, trainers: list[CorrectionTrainer], dense: bool) -> None:

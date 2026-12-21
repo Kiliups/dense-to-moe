@@ -94,7 +94,7 @@ class RouterTrainer(_Trainer):
             with torch.enable_grad():
                 logits = self.tuned.router(chunk.inputs[batch].float())
                 _, weights = route(scores=logits, active=self.active)
-                moe = self.moe(chunk=chunk.select(rows=batch), weights=weights)
+                moe = self.project(activations=chunk.activations[batch], weights=weights)
                 score_loss = mse_loss(logits, relative_scores[batch])
                 (score_loss + self._relative_error(moe=moe, expected=expected[batch])).backward()
             passed[batch] = moe.detach()

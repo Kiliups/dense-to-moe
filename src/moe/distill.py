@@ -6,7 +6,6 @@ from functools import partial
 from pathlib import Path
 
 import torch
-from torch.utils.checkpoint import checkpoint
 from transformers import PreTrainedModel
 
 from moe.evaluate import PART, Evaluator, dense_top, kl
@@ -35,7 +34,11 @@ def distill(*, moe: Moe, adapters: list[Adapter], samples: Samples, evaluator: E
     best, best_epoch = validate(), 0
     history = [best]
     windows = _windows(model=moe.model, samples=samples.train, prefix=config.distill_prefix)
-    optimizer = _OffloadedAdamW(adapters=adapters, steps=config.distill_epochs * len(windows))
+    optimizer = _AdamW(
+        adapters=adapters,
+        steps=config.distill_epochs * len(windows),
+        max_tokens=max(len(window.tokens) for window in windows),
+    )
     with scratch_dir(config=config, fallback=config.data, required=optimizer.nbytes) as scratch:
         best_path = scratch / "best_distillation.pt"
         optimizer.save(path=best_path)
@@ -112,7 +115,7 @@ def _train_epoch(
     *,
     model: PreTrainedModel,
     windows: list[_Window],
-    optimizer: "_OffloadedAdamW",
+    optimizer: "_AdamW",
     config: MoeConfig,
     epoch: int,
 ) -> float:
@@ -125,19 +128,22 @@ def _train_epoch(
             input_ids = torch.tensor([window.tokens], device=model.device)
             hidden = model.model(input_ids=input_ids, use_cache=False).last_hidden_state
             hidden = hidden[0, window.prefix :]
-            loss, window_kl = sum(
-                checkpoint(
-                    _loss,
+            # The head is frozen. Keep only its input gradients between vocabulary chunks.
+            gradients = []
+            window_kl = hidden.new_zeros((), dtype=torch.float32)
+            for part, (top, indices) in zip(hidden.split(PART), window.teacher, strict=True):
+                inputs = part.detach().requires_grad_()
+                loss, divergence_part = _loss(
                     lm_head=model.lm_head,
-                    hidden=part,
+                    hidden=inputs,
                     top=top.to(model.device),
                     indices=indices.to(model.device),
                     config=config,
-                    use_reentrant=False,
                 )
-                for part, (top, indices) in zip(hidden.split(PART), window.teacher, strict=True)
-            ).unbind()
-            (loss / len(hidden)).backward()
+                (gradient,) = torch.autograd.grad(loss / len(hidden), inputs)
+                gradients.append(gradient)
+                window_kl += divergence_part
+            hidden.backward(torch.cat(gradients))
             optimizer.step()
             divergence += window_kl.item()
             progress.update(bar, advance=len(hidden))
@@ -151,7 +157,7 @@ def _loss(
     top: torch.Tensor,
     indices: torch.Tensor,
     config: MoeConfig,
-) -> torch.Tensor:
+) -> tuple[torch.Tensor, torch.Tensor]:
     log = lm_head(hidden).float().log_softmax(-1)
     divergence = kl(log=log, top=top, indices=indices).sum()
     winner = indices[:, 0]
@@ -163,22 +169,36 @@ def _loss(
         competitor = torch.where(ids[:, 0] == winner, values[:, 1], values[:, 0])
         score = log.gather(1, indices[:, :1]).squeeze(1)
         loss = loss + config.margin_weight * (0.1 + competitor - score).relu().sum()
-    return torch.stack((loss, divergence.detach()))
+    return loss, divergence.detach()
 
 
-class _OffloadedAdamW:
-    def __init__(self, *, adapters: list[Adapter], steps: int) -> None:
+class _AdamW:
+    def __init__(self, *, adapters: list[Adapter], steps: int, max_tokens: int) -> None:
         corrections = [p for adapter in adapters for p in adapter.correction_parameters()]
         routers = [adapter.router.weight for adapter in adapters]
         self.trained = [p.requires_grad_() for p in corrections + routers]
-        self.copies = [
-            p.detach().cpu().pin_memory() if p.is_cuda else p.detach().clone() for p in self.trained
-        ]
-        self.nbytes = sum(copy.nbytes for copy in self.copies)
+        self.nbytes = sum(p.nbytes for p in self.trained)
+        self.devices = {p.device for p in self.trained}
+        # Budget gradients and both FP32 moments, plus headroom for checkpointed activations.
+        device = self.trained[0].device
+        required = 3 * self.nbytes + 20 * 2**30 * max_tokens // (2 * WINDOW)
+        self.offload = True
+        if device.type == "cuda" and len(self.devices) == 1:
+            torch.cuda.empty_cache()
+            self.offload = torch.cuda.mem_get_info(device)[0] < required
+        self.weights = self.trained
+        if self.offload:
+            self.weights = [
+                p.detach().cpu().pin_memory() if p.is_cuda else p.detach().clone()
+                for p in self.trained
+            ]
+            for p, copy in zip(self.trained, self.weights, strict=True):
+                copy.grad = torch.empty_like(copy, pin_memory=p.is_cuda)
+        logger.info("distillation AdamW on %s", "cpu" if self.offload else device)
         optimizer = torch.optim.AdamW(
             [
-                {"params": self.copies[: len(corrections)], "lr": LEARNING_RATE},
-                {"params": self.copies[len(corrections) :], "lr": LEARNING_RATE / 10},
+                {"params": self.weights[: len(corrections)], "lr": LEARNING_RATE},
+                {"params": self.weights[len(corrections) :], "lr": LEARNING_RATE / 10},
             ],
             weight_decay=0.0,
             fused=True,
@@ -190,17 +210,24 @@ class _OffloadedAdamW:
     @torch.no_grad()
     def step(self) -> None:
         torch.nn.utils.clip_grad_norm_(self.trained, MAX_GRAD_NORM)
-        for parameter, copy in zip(self.trained, self.copies, strict=True):
-            copy.grad = parameter.grad.cpu()
-            parameter.grad = None
-        self.schedule.optimizer.step()
-        self.schedule.optimizer.zero_grad()
+        optimizer = self.schedule.optimizer
+        if self.offload:
+            for parameter, copy in zip(self.trained, self.weights, strict=True):
+                copy.grad.copy_(parameter.grad, non_blocking=True)
+                parameter.grad = None
+            for device in self.devices:
+                if device.type == "cuda":
+                    torch.cuda.current_stream(device).synchronize()
+        optimizer.step()
         self.schedule.step()
-        for parameter, copy in zip(self.trained, self.copies, strict=True):
-            parameter.copy_(copy, non_blocking=True)
+        if self.offload:
+            for parameter, copy in zip(self.trained, self.weights, strict=True):
+                parameter.copy_(copy, non_blocking=True)
+        else:
+            optimizer.zero_grad()
 
     def save(self, *, path: Path) -> None:
-        torch.save(self.copies, path)
+        torch.save(self.weights, path)
 
     @torch.no_grad()
     def load(self, *, path: Path) -> None:

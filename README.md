@@ -28,12 +28,14 @@ cp .env.example .env   # then set HF_TOKEN
 ```sh
 make moe                         # convert the model
 make moe ARGS=--resume           # reuse the latest calibration
-make moe ARGS=--resume-experts   # also reuse the latest experts
+make moe ARGS=--resume-experts   # also reuse experts and matching completed training stages
 make benchmark                   # benchmark the model in config/benchmark.toml
 make run                         # open a shell in the container
 make logs h100 /remote/storage   # copy a server's logs to ./logs
 make clean                       # remove the project's containers and images
 ```
+
+With `--resume-experts`, matching runs also reuse finished GSQ widths. Each GPU can train a separate width when host memory allows. The correction cache uses up to half of available host RAM.
 
 Settings live in `config/moe.toml` and `config/benchmark.toml`. Tables like `[h100]` override them per GPU. To benchmark a converted model, set `model = "h100/<run>"` in `config/benchmark.toml`.
 

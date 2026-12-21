@@ -21,6 +21,7 @@ MARGIN_EDGES = (0.1, 0.5, 1.0, 2.0)
 MARGIN_LABELS = ("<=0.1", "0.1-0.5", "0.5-1", "1-2", ">2")
 
 type Metrics = dict[str, Any]
+type DenseCache = dict[tuple[int, ...], list[tuple[torch.Tensor, torch.Tensor]]]
 
 
 class Evaluator:
@@ -31,6 +32,7 @@ class Evaluator:
         for task, tokens in samples:
             self.tokens[task] += len(tokens)
         self.steps: dict[str, Metrics] = {}
+        self._dense: DenseCache = {}
 
     def measure(self, *, step: str, adapters: list[Adapter] | None = None) -> None:
         logger.info(f"{step} error")
@@ -56,7 +58,7 @@ class Evaluator:
         self, *, adapters: list[Adapter], samples: list[Sample], restore: Collection[int] = ()
     ) -> Metrics:
         layers = self._layers(adapters=adapters, measure=False, restore=restore)
-        return _logit_error(model=self.moe.model, layers=layers, samples=samples)
+        return _logit_error(model=self.moe.model, layers=layers, samples=samples, cache=self._dense)
 
     def save(self) -> None:
         metrics = {
@@ -126,7 +128,8 @@ class _MeasuredMlp(MoeMlp):
         self.overlap += (chosen[:, :, None] == perfect[:, None, :]).sum()
         self.captured_score += scores.gather(1, chosen).sum()
         self.best_score += scores.gather(1, perfect).sum()
-        self.usage += chosen.flatten().bincount(minlength=len(self.usage))
+        indices = chosen.flatten()
+        self.usage.scatter_add_(0, indices, torch.ones_like(indices))
         return dense[None]
 
     def metrics(self) -> Metrics:
@@ -142,7 +145,11 @@ class _MeasuredMlp(MoeMlp):
 
 
 def _logit_error(
-    *, model: PreTrainedModel, layers: list[_MeasuredMlp], samples: list[Sample]
+    *,
+    model: PreTrainedModel,
+    layers: list[_MeasuredMlp],
+    samples: list[Sample],
+    cache: DenseCache | None = None,
 ) -> Metrics:
     tasks = defaultdict(lambda: torch.zeros(3, device=model.device, dtype=torch.float64))
     edges = torch.tensor(MARGIN_EDGES, device=model.device)
@@ -150,12 +157,21 @@ def _logit_error(
     with install_all(mlps=layers), torch.inference_mode(), terminal_progress() as progress:
         bar = progress.add_task("error", total=2 * sum(len(tokens) for _, tokens in samples))
         for task, tokens in samples:
-            for layer in layers:
-                layer.routing = False
-            dense = []
-            for logits in _logits(model=model, tokens=tokens):
-                dense += [dense_top(logits=part) for part in logits.split(PART)]
-                progress.update(bar, description=f"error {task}", advance=len(logits))
+            # Layer metrics always need a live dense pass. Validation only needs its top logits.
+            key = tuple(tokens)
+            if cache is not None and key in cache:
+                dense = [(top.to(model.device), ids.to(model.device)) for top, ids in cache[key]]
+            else:
+                for layer in layers:
+                    layer.routing = False
+                dense = [
+                    dense_top(logits=part)
+                    for logits in _logits(model=model, tokens=tokens)
+                    for part in logits.split(PART)
+                ]
+                if cache is not None:
+                    cache[key] = [(top.cpu(), ids.cpu()) for top, ids in dense]
+            progress.update(bar, description=f"error {task}", advance=len(tokens))
             for layer in layers:
                 layer.routing = True
             parts = (

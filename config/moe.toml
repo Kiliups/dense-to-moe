@@ -6,14 +6,13 @@ min_p = 0.0
 experts = 64
 expert_width = 192
 active_experts = 4
-# Pin a previous calibration by its run directory name for reproducible comparisons.
-# calibration_run = "2026-12-13T13-46-40"
-calibration_tokens = 5_000_000
+
+calibration_tokens = 3_145_728
 validation_tokens = 98_304
-error_tokens = 524_288
+error_tokens = 262_144
 router_epochs = 2
-layer_epochs = 3
-distill_epochs = 3
+layer_epochs = 2
+distill_epochs = 2
 distill_patience = 2
 # Each 2048-token target can see up to this many preceding tokens.
 distill_prefix = 2048
