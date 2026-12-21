@@ -1,9 +1,11 @@
+import gc
 import sys
 
 import torch
 from accelerate import init_empty_weights
 from transformers import AutoConfig, AutoModelForCausalLM
 
+from benchmark import Benchmark
 from moe.calibration import Calibration
 from moe.checkpoint import save
 from moe.evaluate import Evaluator
@@ -12,10 +14,9 @@ from moe.export import export
 from moe.layer import Moe
 from moe.model import load_model
 from moe.mtp import tune_mtp
-from moe.quant.quantize import quantize
 from moe.samples import split_samples
 from moe.tune import tune
-from shared import MoeConfig, load_config
+from shared import BenchmarkConfig, MoeConfig, load_config
 from utils.log import logger
 
 
@@ -36,7 +37,7 @@ def main() -> None:
     logger.info("tuning")
     adapters = tune(moe=moe, samples=samples, evaluator=evaluator, resume=resume_experts)
     evaluator.save()
-    if config.quant_epochs > 0:
+    if config.quantize:
         path = config.data / "mtp.pt"
         if path.is_file():
             mtp = torch.load(path, map_location="cpu", weights_only=True)
@@ -44,11 +45,21 @@ def main() -> None:
             logger.info("tuning MTP")
             mtp = tune_mtp(moe=moe, adapters=adapters, samples=samples.train)
             save(path=path, value=mtp)
-        del model, moe, evaluator  # GSQ and RCO load their own copies of the model.
-        logger.info("quantizing")
-        quantize(assignments=assignments, adapters=adapters, samples=samples, config=config)
-        logger.info("exporting to vLLM")
-        export(adapters=adapters, mtp=mtp, config=config)
+        logger.info("quantizing and exporting to vLLM")
+        evaluator.cache_reference()
+        export(moe=moe, adapters=adapters, mtp=mtp, samples=samples.train)
+        evaluator.measure_int4()
+        evaluator.save()
+        if config.benchmark_samples:
+            del model, moe, evaluator, adapters  # vLLM needs their GPU memory.
+            gc.collect()
+            torch.cuda.empty_cache()
+            benchmark = load_config(
+                config=BenchmarkConfig,
+                model=str(config.data / "model"),
+                samples=config.benchmark_samples,
+            )
+            Benchmark(config=benchmark).execute()
 
 
 def _log_active_parameters(*, config: MoeConfig) -> None:

@@ -6,12 +6,12 @@ Converts a dense LLM into a mixture of experts (MoE) that runs on vLLM. It split
 
 `make moe` runs these steps.
 
-1. **Calibration.** vLLM serves the dense model while [Inspect](https://inspect.aisi.org.uk) runs SWE-rebench V2, FACET Terminal and OpenScience on it. The token ids become the training data.
+1. **Calibration.** vLLM serves the dense model while [Inspect](https://inspect.aisi.org.uk) runs SWE-rebench V2, FACET Terminal and OpenScience on it. The token ids become the training data. The samples cover the start, middle and end of the conversations.
 2. **Experts.** Balanced k-means groups each layer's neurons by their activations into 64 experts of 192 neurons. The other 5120 neurons form the shared expert.
 3. **Tuning.** Routers learn to pick 4 experts per token. Low-rank corrections recover each layer's dense output, with more rank for the most sensitive layers. Distillation then trains the whole MoE against the dense logits.
 4. **MTP.** The multi-token prediction head becomes an MoE too, so vLLM can still draft tokens with it.
-5. **Quantization.** [GSQ](https://github.com/IST-DASLab/GSQ) quantizes at 2 to 8 bits and [RCO](https://github.com/IST-DASLab/RCO) picks a width per tensor group for a 4-bit average.
-6. **Export.** The MoE is written as a compressed-tensors Qwen3.5 MoE checkpoint for vLLM.
+5. **Export.** GPTQ quantizes the weights to INT4 layer by layer and writes a compressed-tensors Qwen3.5 MoE checkpoint for vLLM. The INT4 MoE is then scored against the dense logits.
+6. **Quick benchmark.** vLLM serves the export for a small sample of each benchmark, set in `[benchmark_samples]`.
 
 `make benchmark` runs GPQA Diamond, MMMLU, Terminal-Bench 2.1 and DeepSWE 1.1 on a model served by vLLM.
 
@@ -35,13 +35,13 @@ make logs h100 /remote/storage   # copy a server's logs to ./logs
 make clean                       # remove the project's containers and images
 ```
 
-With `--resume-experts`, matching runs also reuse finished GSQ widths. Each GPU can train a separate width when host memory allows. The correction cache uses up to half of available host RAM.
+The correction cache uses up to half of available host RAM.
 
 Settings live in `config/moe.toml` and `config/benchmark.toml`. Tables like `[h100]` override them per GPU. To benchmark a converted model, set `model = "h100/<run>"` in `config/benchmark.toml`.
 
 ## Output
 
-Each run writes to `logs/moe/<gpu>/<run>` or `logs/benchmark/<gpu>/<run>` in the storage directory. You find the console and vLLM output there, the Inspect logs, the scores in `results.json` and the logit error after each conversion step in `moe.json`. The exported checkpoint goes to `data/moe/<gpu>/<run>/model`.
+Each run writes to `logs/moe/<gpu>/<run>` or `logs/benchmark/<gpu>/<run>` in the storage directory. You find the console and vLLM output there, the Inspect logs, the scores in `results.json` and the logit error after each conversion step in `moe.json`, for all tokens and for the assistant's tokens alone. The exported checkpoint goes to `data/moe/<gpu>/<run>/model`.
 
 ## Development
 

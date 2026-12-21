@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 import torch
 from transformers import AutoModelForCausalLM, DynamicCache, PreTrainedModel
+from transformers.masking_utils import create_causal_mask
 
 from moe.samples import Sample
 from shared import GPU, MoeConfig
@@ -32,6 +33,22 @@ def chunks(*, model: PreTrainedModel, tokens: list[int]) -> Iterator[torch.Tenso
         yield torch.tensor([tokens[offset : offset + CHUNK]], device=model.device)
 
 
+def run_decoder(
+    *, decoder: torch.nn.Module, hidden: torch.Tensor, rotary: torch.nn.Module
+) -> torch.Tensor:
+    positions = torch.arange(hidden.shape[1], device=hidden.device)[None]
+    mask = None
+    if decoder.block_type == "full_attention":
+        mask = create_causal_mask(
+            config=rotary.config,
+            inputs_embeds=hidden,
+            attention_mask=None,
+            past_key_values=None,
+            position_ids=positions,
+        )
+    return decoder(hidden, position_embeddings=rotary(hidden, positions), attention_mask=mask)
+
+
 @dataclass
 class Replay:
     prepare: Callable[[], None] = lambda: None
@@ -49,10 +66,10 @@ def feed(
 ) -> None:
     streams = streams or [Replay()]
     progress = terminal_progress()
-    bar = progress.add_task(description, total=sum(len(tokens) for _, tokens in samples))
+    bar = progress.add_task(description, total=sum(len(tokens) for _, tokens, _ in samples))
     offset = 0
     with progress:
-        for task, tokens in samples:
+        for task, tokens, _ in samples:
             caches = [DynamicCache(config=model.config) for _ in streams]
             for chunk in chunks(model=model, tokens=tokens):
                 rows = slice(offset, offset + chunk.shape[1])

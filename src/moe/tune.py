@@ -12,7 +12,7 @@ from accelerate.utils import get_max_memory
 from moe.checkpoint import checkpoint, fingerprint, restore
 from moe.distill import WINDOW, distill
 from moe.evaluate import Evaluator
-from moe.layer import RANK, Adapter, Moe, install_all
+from moe.layer import EXPERT_RANK, RANK, Adapter, Moe, install_all
 from moe.model import Replay, feed
 from moe.samples import Sample, Samples
 from moe.trainers import CorrectionTrainer, RouterTrainer, optimizer_steps
@@ -70,7 +70,7 @@ def _shift_capacity(
 ) -> None:
     def same_top(*, restore: Collection[int] = ()) -> float:
         metrics = evaluator.logit_error(adapters=adapters, samples=samples, restore=restore)
-        return metrics["same"]
+        return metrics["assistant"]["same"]
 
     baseline = same_top()
     gains = {}
@@ -78,25 +78,27 @@ def _shift_capacity(
         restored = same_top(restore=block)
         gains[block] = (restored - baseline) / len(block)
         logger.info(
-            "dense layers %d-%d: same top %.2f%% (%+.2f pp)",
+            "dense layers %d-%d: assistant same top %.2f%% (%+.2f pp)",
             block[0],
             block[-1],
             100 * restored,
             100 * (restored - baseline),
         )
     low, high = min(gains, key=gains.__getitem__), max(gains, key=gains.__getitem__)
-    variable_k = not config.quant_epochs and 1 < config.active_experts < config.experts
+    variable_k = not config.quantize and 1 < config.active_experts < config.experts
     if gains[high] > max(0, gains[low]):
         for donor, recipient in zip(low, high, strict=False):
             adapters[donor].set_rank(rank=RANK - RANK // 4)
-            adapters[recipient].set_rank(rank=RANK + RANK // 4)
+            adapters[recipient].set_rank(rank=2 * RANK, expert_rank=2 * EXPERT_RANK)
             if variable_k:
                 adapters[donor].active = config.active_experts - 1
                 adapters[recipient].active = config.active_experts + 1
         if variable_k:
             candidate = same_top()
             logger.info(
-                "variable k validation same top %.2f%% vs %.2f%%", 100 * candidate, 100 * baseline
+                "variable k validation assistant same top %.2f%% vs %.2f%%",
+                100 * candidate,
+                100 * baseline,
             )
             if candidate <= baseline:
                 for adapter in adapters:
@@ -106,6 +108,7 @@ def _shift_capacity(
         "gain_per_layer": {f"{block[0]}-{block[-1]}": gain for block, gain in gains.items()},
         "active_experts": [adapter.active or config.active_experts for adapter in adapters],
         "rank": [adapter.down.out_features for adapter in adapters],
+        "expert_rank": [adapter.experts_in.out_features for adapter in adapters],
     }
     (config.log / "sensitivity.json").write_text(json.dumps(allocation, indent=2))
 
@@ -186,8 +189,8 @@ def _compare_context(
     for split, pool in (("train", samples.train), ("test", samples.test)):
         full = _first_tokens(samples=pool, tokens=config.validation_tokens)
         reset = [
-            (task, tokens[start : start + WINDOW])
-            for task, tokens in full
+            (task, tokens[start : start + WINDOW], written[start : start + WINDOW])
+            for task, tokens, written in full
             for start in range(0, len(tokens), WINDOW)
         ]
         for mode, inputs in (("full", full), ("reset", reset)):
@@ -205,7 +208,7 @@ def _compare_context(
 
 
 def _lengths(*, samples: list[Sample]) -> list[int]:
-    return [len(tokens) for _, tokens in samples]
+    return [len(tokens) for _, tokens, _ in samples]
 
 
 def _first_samples(*, samples: list[Sample], tokens: int) -> list[Sample]:
@@ -215,8 +218,8 @@ def _first_samples(*, samples: list[Sample], tokens: int) -> list[Sample]:
 
 def _first_tokens(*, samples: list[Sample], tokens: int) -> list[Sample]:
     taken = []
-    for task, sample in samples:
-        taken.append((task, sample[:tokens]))
+    for task, sample, written in samples:
+        taken.append((task, sample[:tokens], written[:tokens]))
         tokens -= len(taken[-1][1])
         if not tokens:
             break

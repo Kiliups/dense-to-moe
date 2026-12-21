@@ -5,7 +5,11 @@ from pathlib import Path
 from huggingface_hub import hf_hub_download
 from inspect_ai import Task, task_with
 from inspect_ai.dataset import FieldSpec, hf_dataset
+from inspect_ai.scorer import Score, Scorer, Target, accuracy, scorer, stderr
+from inspect_ai.solver import TaskState
+from inspect_ai.util import sandbox
 from inspect_harbor._harbor.hub import HubClient
+from inspect_harbor._harbor.scorer import harbor_scorer
 from inspect_harbor._harbor.task import harbor
 
 from shared import MoeConfig, Phase, TaskRunner
@@ -52,7 +56,12 @@ class Calibration(TaskRunner[MoeConfig]):
             )
             if count:
                 config.write_text(updated)
-        return task_with(harbor(path=tasks), name="facet_terminal", solver=self._agent())
+        return task_with(
+            harbor(path=tasks),
+            name="facet_terminal",
+            solver=self._agent(),
+            scorer=_facet_scorer(),
+        )
 
     def _open_science(self) -> Task:
         return Task(
@@ -64,3 +73,18 @@ class Calibration(TaskRunner[MoeConfig]):
                 sample_fields=FieldSpec(input="input"),
             ),
         )
+
+
+@scorer(metrics=[accuracy(), stderr()])
+def _facet_scorer() -> Scorer:
+    verify = harbor_scorer()
+    # The verifiers skip installing uv if they find it. astral.sh resets most of their downloads.
+    binaries = [Path("/usr/local/bin/uv"), Path("/usr/local/bin/uvx")]
+
+    async def score(state: TaskState, target: Target) -> Score | None:  # noqa: PLR0917
+        for binary in binaries:
+            await sandbox().write_file(str(binary), binary.read_bytes())
+            await sandbox().exec(["chmod", "+x", str(binary)])
+        return await verify(state, target)
+
+    return score

@@ -29,7 +29,7 @@ class Evaluator:
         self.moe = moe
         self.samples = samples
         self.tokens = Counter[str]()
-        for task, tokens in samples:
+        for task, tokens, _ in samples:
             self.tokens[task] += len(tokens)
         self.steps: dict[str, Metrics] = {}
         self._dense: DenseCache = {}
@@ -37,14 +37,20 @@ class Evaluator:
     def measure(self, *, step: str, adapters: list[Adapter] | None = None) -> None:
         logger.info(f"{step} error")
         layers = self._layers(adapters=adapters, measure=True)
-        logit_error = _logit_error(model=self.moe.model, layers=layers, samples=self.samples)
+        logit_error = _logit_error(
+            model=self.moe.model, layers=layers, samples=self.samples, cache=self._dense
+        )
         self.steps[step] = {
             "layers": [layer.metrics() for layer in layers],
             "logit_error": logit_error,
         }
         self._print_table()
-        for group in ("tasks", "margins"):
-            for name, metrics in logit_error[group].items():
+        for group, named in (
+            ("tasks", logit_error["tasks"]),
+            ("assistant", logit_error["assistant"]["tasks"]),
+            ("margins", logit_error["margins"]),
+        ):
+            for name, metrics in named.items():
                 logger.info(
                     "%s %s: %d tokens, same top %.2f%%, KL %.3f",
                     group,
@@ -59,6 +65,24 @@ class Evaluator:
     ) -> Metrics:
         layers = self._layers(adapters=adapters, measure=False, restore=restore)
         return _logit_error(model=self.moe.model, layers=layers, samples=samples, cache=self._dense)
+
+    @torch.inference_mode()
+    def cache_reference(self) -> None:
+        # A resumed run can skip every dense pass. Export overwrites the dense weights.
+        for _, tokens, _ in self.samples:
+            key = tuple(tokens)
+            if key not in self._dense:
+                self._dense[key] = _reference(model=self.moe.model, tokens=tokens)
+
+    def measure_int4(self) -> None:
+        metrics = _logit_error(
+            model=self.moe.model, layers=[], samples=self.samples, cache=self._dense
+        )
+        self.steps["int4"] = {"logit_error": metrics}
+        for name, values in (("all", metrics), ("assistant", metrics["assistant"])):
+            logger.info(
+                "INT4 %s tokens: same top %.2f%%, KL %.3f", name, 100 * values["same"], values["kl"]
+            )
 
     def save(self) -> None:
         metrics = {
@@ -93,6 +117,10 @@ class Evaluator:
         table.add_section()
         table.add_row("KL", *(f"{step['logit_error']['kl']:.3f}" for step in steps))
         table.add_row("same top", *(f"{step['logit_error']['same']:.1%}" for step in steps))
+        table.add_row(
+            "assistant same top",
+            *(f"{step['logit_error']['assistant']['same']:.1%}" for step in steps),
+        )
         Console().print(table)
 
 
@@ -144,33 +172,40 @@ class _MeasuredMlp(MoeMlp):
         return metrics
 
 
+def _reference(
+    *, model: PreTrainedModel, tokens: list[int]
+) -> list[tuple[torch.Tensor, torch.Tensor]]:
+    reference = []
+    for logits in _logits(model=model, tokens=tokens):
+        for part in logits.split(PART):
+            top, ids = dense_top(logits=part)
+            reference.append((top.cpu(), ids.cpu()))
+    return reference
+
+
 def _logit_error(
     *,
     model: PreTrainedModel,
     layers: list[_MeasuredMlp],
     samples: list[Sample],
-    cache: DenseCache | None = None,
+    cache: DenseCache,
 ) -> Metrics:
-    tasks = defaultdict(lambda: torch.zeros(3, device=model.device, dtype=torch.float64))
+    tasks, assistant = (
+        defaultdict(lambda: torch.zeros(3, device=model.device, dtype=torch.float64))
+        for _ in range(2)
+    )
     edges = torch.tensor(MARGIN_EDGES, device=model.device)
     margins = edges.new_zeros((len(edges) + 1, 3), dtype=torch.float64)
     with install_all(mlps=layers), torch.inference_mode(), terminal_progress() as progress:
-        bar = progress.add_task("error", total=2 * sum(len(tokens) for _, tokens in samples))
-        for task, tokens in samples:
+        bar = progress.add_task("error", total=2 * sum(len(tokens) for _, tokens, _ in samples))
+        for task, tokens, written in samples:
             # Layer metrics always need a live dense pass. Validation only needs its top logits.
             key = tuple(tokens)
-            if cache is not None and key in cache:
-                dense = [(top.to(model.device), ids.to(model.device)) for top, ids in cache[key]]
-            else:
+            if key not in cache or (layers and layers[0].measure):
                 for layer in layers:
                     layer.routing = False
-                dense = [
-                    dense_top(logits=part)
-                    for logits in _logits(model=model, tokens=tokens)
-                    for part in logits.split(PART)
-                ]
-                if cache is not None:
-                    cache[key] = [(top.cpu(), ids.cpu()) for top, ids in dense]
+                cache[key] = _reference(model=model, tokens=tokens)
+            dense = [(top.to(model.device), ids.to(model.device)) for top, ids in cache[key]]
             progress.update(bar, description=f"error {task}", advance=len(tokens))
             for layer in layers:
                 layer.routing = True
@@ -179,17 +214,24 @@ def _logit_error(
                 for logits in _logits(model=model, tokens=tokens)
                 for part in logits.split(PART)
             )
-            for part, (top, indices) in zip(parts, dense, strict=True):
+            masks = torch.tensor(written, device=model.device).split(PART)
+            for part, (top, indices), mask in zip(parts, dense, masks, strict=True):
                 log = part.float().log_softmax(-1)
                 divergence = kl(log=log, top=top, indices=indices)
                 same = log.argmax(-1) == indices[:, 0]
                 stats = torch.stack((torch.ones_like(divergence), same, divergence), dim=1).double()
                 tasks[task] += stats.sum(0)
+                assistant[task] += stats[mask].sum(0)
                 margins.index_add_(0, torch.bucketize(top[:, 0] - top[:, 1], edges), stats)
                 progress.update(bar, advance=len(part))
     return {
         **_summary(stats=margins.sum(0)),
         "tasks": {task: _summary(stats=stats) for task, stats in tasks.items()},
+        # Only the tokens that the model itself generates when it is deployed.
+        "assistant": {
+            **_summary(stats=torch.stack(list(assistant.values())).sum(0)),
+            "tasks": {task: _summary(stats=stats) for task, stats in assistant.items() if stats[0]},
+        },
         "margins": {
             label: _summary(stats=stats)
             for label, stats in zip(MARGIN_LABELS, margins, strict=True)

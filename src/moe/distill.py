@@ -8,7 +8,7 @@ from pathlib import Path
 import torch
 from transformers import PreTrainedModel
 
-from moe.evaluate import PART, Evaluator, dense_top, kl
+from moe.evaluate import PART, Evaluator, Metrics, dense_top, kl
 from moe.layer import Adapter, Moe
 from moe.samples import Sample, Samples
 from moe.storage import scratch_dir
@@ -54,14 +54,16 @@ def distill(*, moe: Moe, adapters: list[Adapter], samples: Samples, evaluator: E
             metrics = validate()
             history.append(metrics)
             logger.info(
-                "distill epoch %d/%d: train KL %.3f, validation KL %.3f, same top %.2f%%",
+                "distill epoch %d/%d: train KL %.3f, validation KL %.3f, same top %.2f%%, "
+                "assistant same top %.2f%%",
                 epoch,
                 config.distill_epochs,
                 train_kl,
                 metrics["kl"],
                 metrics["same"] * 100,
+                metrics["assistant"]["same"] * 100,
             )
-            if (metrics["same"], -metrics["kl"]) > (best["same"], -best["kl"]):
+            if _quality(metrics=metrics) > _quality(metrics=best):
                 best, best_epoch = metrics, epoch
                 optimizer.save(path=best_path)
             (config.log / "validation.json").write_text(
@@ -70,18 +72,22 @@ def distill(*, moe: Moe, adapters: list[Adapter], samples: Samples, evaluator: E
             if epoch - best_epoch >= config.distill_patience:
                 break
         logger.info(
-            "restoring distillation epoch %d, validation same top %.2f%%",
+            "restoring distillation epoch %d, validation assistant same top %.2f%%",
             best_epoch,
-            best["same"] * 100,
+            best["assistant"]["same"] * 100,
         )
         optimizer.load(path=best_path)
         best_path.unlink()
 
 
+def _quality(*, metrics: Metrics) -> tuple[float, float]:
+    return metrics["assistant"]["same"], -metrics["assistant"]["kl"]
+
+
 def _windows(*, model: PreTrainedModel, samples: list[Sample], prefix: int) -> list[_Window]:
     spans = [
         (tokens[offset - min(offset, prefix) : offset + WINDOW], min(offset, prefix))
-        for _, tokens in samples
+        for _, tokens, _ in samples
         for offset in range(0, len(tokens), WINDOW)
     ]
     windows = []

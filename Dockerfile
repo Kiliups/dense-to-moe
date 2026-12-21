@@ -17,7 +17,7 @@ RUN apt-get update \
     python3.12 python3.12-dev gcc g++ ca-certificates git git-lfs libgl1 libglib2.0-0 libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=ghcr.io/astral-sh/uv:0.13.5 /uv /usr/local/bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.13.5 /uv /uvx /usr/local/bin/
 # Inspect starts sandboxes through the host's Docker socket.
 COPY --from=docker:29.9.3-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker:29.9.3-cli /usr/local/libexec/docker/cli-plugins /usr/local/libexec/docker/cli-plugins
@@ -30,15 +30,11 @@ COPY pyproject.toml uv.lock ./
 ENV UV_LINK_MODE=copy
 RUN --mount=type=cache,target=/home/app/.cache/uv \
     uv sync --locked --no-dev --extra "$COMPUTE_CAPABILITY"
-# GSQ and RCO are no packages, so moe.quant imports their code from here, at the commits it was
-# written against.
-ADD https://github.com/IST-DASLab/GSQ.git#03fc16484c369e3127225615d5e03e8d3a6043e3 /opt/gsq
-ADD https://github.com/IST-DASLab/RCO.git#9a1e09c07d468109cbe60a1b87d5036034a79d10 /opt/rco
 COPY config config
 COPY src src
 
 ENV PATH=/app/.venv/bin:$PATH
-ENV PYTHONPATH=/app/src:/opt/gsq:/opt/rco/src
+ENV PYTHONPATH=/app/src
 ENV PYTHONUNBUFFERED=1
 ENV FORCE_COLOR=1
 

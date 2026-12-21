@@ -4,13 +4,13 @@ from pathlib import Path
 import torch
 from safetensors import safe_open
 from transformers import PreTrainedModel, Qwen3_5TextConfig
-from transformers.masking_utils import create_causal_mask
 from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5DecoderLayer, Qwen3_5RMSNorm
 
 from moe.distill import WINDOW
 from moe.experts import NeuronProfile, cluster
 from moe.layer import Adapter, Layer, Moe
 from moe.merge import merge
+from moe.model import run_decoder
 from moe.samples import Sample
 from moe.storage import checkpoint_files
 from moe.trainers import CorrectionTrainer, RouterTrainer, optimizer_steps
@@ -60,25 +60,14 @@ def tune_mtp(
     with moe.routed(adapters=adapters):
         inputs = [
             head.draft_input(model=model, tokens=tokens[start : start + WINDOW + 1])
-            for _, tokens in samples
+            for _, tokens, _ in samples
             for start in range(0, len(tokens) - 1, WINDOW)
         ]
     rotary = model.model.rotary_emb.to(device)
 
     def replay(*, trainer: CorrectionTrainer | None = None) -> None:
         for window in inputs:
-            hidden = window.to(device)
-            positions = torch.arange(hidden.shape[1], device=device)[None]
-            mask = create_causal_mask(
-                config=rotary.config,
-                inputs_embeds=hidden,
-                attention_mask=None,
-                past_key_values=None,
-                position_ids=positions,
-            )
-            run = partial(
-                layer, hidden, position_embeddings=rotary(hidden, positions), attention_mask=mask
-            )
+            run = partial(run_decoder, decoder=layer, hidden=window.to(device), rotary=rotary)
             if trainer:
                 trainer.dense = True
                 run()

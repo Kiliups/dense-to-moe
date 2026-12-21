@@ -38,18 +38,18 @@ class Adapter(torch.nn.Module):
         self.neurons = neurons
         self.set_rank(rank=RANK)
         self.scale = torch.nn.Parameter(torch.ones(()))
-        self.experts_in = torch.nn.Linear(hidden, EXPERT_RANK, bias=False)
-        self.experts_gate = torch.nn.Linear(EXPERT_RANK, neurons, bias=False)
-        self.experts_up = torch.nn.Linear(EXPERT_RANK, neurons, bias=False)
         self.experts_scale = torch.nn.Parameter(torch.ones(()))
-        for layer in (self.experts_gate, self.experts_up):
-            torch.nn.init.zeros_(layer.weight)
 
-    def set_rank(self, *, rank: int) -> None:
-        device = self.router.weight.device
-        self.down = torch.nn.Linear(self.neurons, rank, bias=False, device=device)
-        self.up = torch.nn.Linear(rank, self.router.in_features, bias=False, device=device)
-        torch.nn.init.zeros_(self.up.weight)
+    def set_rank(self, *, rank: int, expert_rank: int = EXPERT_RANK) -> None:
+        hidden, neurons = self.router.in_features, self.neurons
+        with self.router.weight.device:
+            self.down = torch.nn.Linear(neurons, rank, bias=False)
+            self.up = torch.nn.Linear(rank, hidden, bias=False)
+            self.experts_in = torch.nn.Linear(hidden, expert_rank, bias=False)
+            self.experts_gate = torch.nn.Linear(expert_rank, neurons, bias=False)
+            self.experts_up = torch.nn.Linear(expert_rank, neurons, bias=False)
+        for layer in (self.up, self.experts_gate, self.experts_up):
+            torch.nn.init.zeros_(layer.weight)
 
     def correction_parameters(self) -> list[torch.nn.Parameter]:
         return [p for p in self.parameters() if p is not self.router.weight]

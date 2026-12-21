@@ -5,12 +5,14 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
+from typing import Any
 
 from dotenv import load_dotenv
 from huggingface_hub import snapshot_download
 
 from utils.log import log_to, logger, print_config
 
+INT4_GROUP_SIZE = 64
 ROOT = Path(__file__).parents[2]
 CONFIG_DIR = ROOT / "config"
 RUN_STARTED = f"{datetime.now(UTC):%Y-%m-%dT%H-%M-%S}"
@@ -65,10 +67,8 @@ class MoeConfig(TaskConfig):
     margin_weight: float
     reconstruction_routing: bool
     calibration_run: str | None = None
-    quant_epochs: int  # of GSQ per layer, 0 skips quantizing the MoE
-    quant_batch_size: int  # calibration sequences per GSQ step
-    quant_bits: list[int]  # GSQ's widths, of which RCO picks one per tensor group if several
-    quant_target_bits: float  # RCO's average width of the quantized weights
+    quantize: bool
+    benchmark_samples: dict[str, str | int] | None = None  # per task, after the INT4 export
 
     def __post_init__(self) -> None:
         if min(self.calibration_tokens, self.validation_tokens, self.error_tokens) <= 0:
@@ -81,17 +81,15 @@ class MoeConfig(TaskConfig):
             raise ValueError("expert_width must be positive")
         if not 1 <= self.active_experts <= self.experts:
             raise ValueError("active_experts must be between 1 and experts")
-        if len(self.quant_bits) > 1 and not (
-            min(self.quant_bits) < self.quant_target_bits < max(self.quant_bits)
-        ):
-            raise ValueError("quant_target_bits must lie between the quant_bits")
+        if self.quantize and self.expert_width % INT4_GROUP_SIZE:
+            raise ValueError(f"INT4 expert_width must be a multiple of {INT4_GROUP_SIZE}")
 
 
 def filesystem(*, path: Path) -> str:
     return subprocess.check_output(["stat", "-f", "-c", "%T", path], text=True).strip()  # noqa: S607
 
 
-def load_config[T: Config](*, config: type[T]) -> T:
+def load_config[T: Config](*, config: type[T], **overrides: Any) -> T:  # noqa: ANN401
     name = config.__name__.removesuffix("Config").lower()
     values = tomllib.loads((CONFIG_DIR / f"{name}.toml").read_text())
     shared = {key: value for key, value in values.items() if key not in {g.value for g in GPU}}
@@ -104,7 +102,7 @@ def load_config[T: Config](*, config: type[T]) -> T:
     data.mkdir(parents=True, exist_ok=True)
     log_to(path=log / "console.log")
     logger.info("commit: %s", os.environ["COMMIT"])
-    values = {**shared, **values.get(gpu.value, {})}
+    values = {**shared, **values.get(gpu.value, {}), **overrides}
     if config is MoeConfig:
         values["nfs"] = filesystem(path=storage) in {"nfs", "nfs4"}
     values["model"] = _resolve_model(

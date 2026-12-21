@@ -16,7 +16,7 @@ from utils.log import logger
 
 def fingerprint(*, moe: Moe, samples: Samples) -> str:
     settings = asdict(moe.config)
-    for name in ("log", "data", "calibration_run"):
+    for name in ("log", "data", "calibration_run", "benchmark_samples"):
         del settings[name]
     digest = hashlib.sha256(json.dumps(settings, sort_keys=True, default=str).encode())
     digest.update(os.environ["COMMIT"].encode())
@@ -63,9 +63,10 @@ def load_adapters(*, config: MoeConfig) -> list[Adapter]:
     for state in states:
         experts, hidden = state["router.weight"].shape
         rank, neurons = state["down.weight"].shape
+        expert_rank = len(state["experts_in.weight"])
         with torch.device("meta"):
             adapter = Adapter(hidden=hidden, neurons=neurons, experts=experts)
-            adapter.set_rank(rank=rank)
+            adapter.set_rank(rank=rank, expert_rank=expert_rank)
         adapter.load_state_dict(state, assign=True)
         adapters.append(adapter.requires_grad_(requires_grad=False))
     return adapters
@@ -91,11 +92,6 @@ def restore(*, evaluator: Evaluator, key: str) -> list[Adapter] | None:
             source = config.log.parent / previous.name / name
             if source.is_file():
                 shutil.copyfile(source, config.log / name)
-        for width in config.quant_bits:
-            source = previous / "gsq" / str(width)
-            manifest = source / "complete.json"
-            if manifest.is_file() and json.loads(manifest.read_text()) == shards(directory=source):
-                shutil.copytree(source, config.data / "gsq" / str(width), copy_function=os.link)
         adapters = load_adapters(config=config)
         for layer, adapter, active in zip(moe.layers, adapters, state["active"], strict=True):
             adapter.active = active
@@ -106,7 +102,3 @@ def restore(*, evaluator: Evaluator, key: str) -> list[Adapter] | None:
         (config.data / "resume.pt").hardlink_to(marker)
         return adapters
     return None
-
-
-def shards(*, directory: Path) -> dict[str, int]:
-    return {path.name: path.stat().st_size for path in directory.glob("*.safetensors")}
