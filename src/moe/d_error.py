@@ -1,38 +1,43 @@
+from statistics import fmean
+
 import torch
 from rich.console import Console
 from rich.table import Table
 from torch.nn.functional import kl_div, linear, nll_loss
-from transformers import DynamicCache, PreTrainedModel
+from transformers import PreTrainedModel
 
-from moe.b_replay import CHUNK
+from moe.b_replay import CHUNK, replay
 from moe.c_clustering import SHARED_EXPERT
+from moe.e_router import Router, mlp_activations, routed_layers
 from moe.utils import mark_assistant_tokens
 from shared import MoeConfig
 from utils.log import terminal_progress
 
 
-class PerfectRouter:
+class PerfectRouter(torch.nn.Module):
     """Approximate the dense output by greedily selecting experts and revising each pick."""
 
-    def __init__(self, *, experts: torch.Tensor, config: MoeConfig) -> None:
+    def __init__(self, *, mlp: torch.nn.Module, experts: torch.Tensor, config: MoeConfig) -> None:
+        super().__init__()
+        self.mlp = mlp
         self.experts = experts
         self.shared = experts == SHARED_EXPERT
         self.active_experts = config.active_experts
         routed_neurons = experts.argsort()[self.shared.sum() :]
         self.members = routed_neurons.view(config.experts, config.expert_width)
-        self.errors = []
+        self.error = torch.zeros((), device=experts.device)
 
-    def route(  # noqa: PLR0917
-        self, projection: torch.nn.Linear, inputs: tuple[torch.Tensor], dense: torch.Tensor
-    ) -> torch.Tensor:
-        activations = inputs[0]
+    def forward(self, hidden: torch.Tensor) -> torch.Tensor:  # noqa: PLR0917
+        projection = self.mlp.down_proj
+        activations = mlp_activations(mlp=self.mlp, hidden=hidden)
+        dense = projection(activations)
         expert_activations = activations[0][:, self.members]
         expert_weights = projection.weight[:, self.members]
         outputs = torch.einsum("tew,hew->teh", expert_activations, expert_weights).float()
         chosen = self._choose_experts(overlaps=outputs @ outputs.mT)
         moe = linear(activations * (chosen[:, self.experts] | self.shared), projection.weight)
         errors = (dense - moe).float().norm(dim=-1) / dense.float().norm(dim=-1)
-        self.errors.append(errors[0].cpu())
+        self.error += errors.sum()
         return moe
 
     def _choose_experts(self, *, overlaps: torch.Tensor) -> torch.Tensor:
@@ -50,57 +55,84 @@ class PerfectRouter:
         return chosen.bool()
 
 
-@torch.inference_mode()
-def measure_error(
-    *, model: PreTrainedModel, experts: torch.Tensor, samples: list[list[int]], config: MoeConfig
-) -> None:
-    dense = _hidden_states(model=model, samples=samples, description="dense model")
-    routers = []
-    for layer, layer_experts in zip(model.model.layers, experts, strict=True):
-        projection = layer.mlp.down_proj
-        router = PerfectRouter(experts=layer_experts.to(projection.weight.device), config=config)
-        projection.register_forward_hook(router.route)
-        routers.append(router)
-    moe = _hidden_states(model=model, samples=samples, description="perfect router")
-
-    errors = torch.cat(
-        [
-            _token_errors(model=model, tokens=tokens, dense=dense_hidden, moe=moe_hidden)
-            for tokens, dense_hidden, moe_hidden in zip(samples, dense, moe, strict=True)
+class Evaluator:
+    @torch.inference_mode()
+    def __init__(
+        self,
+        *,
+        model: PreTrainedModel,
+        experts: torch.Tensor,
+        samples: list[list[int]],
+        config: MoeConfig,
+    ) -> None:
+        self.model = model
+        self.samples = samples
+        self.total = sum(map(len, samples))
+        self.config = config
+        self.layers = [
+            (layer.mlp, assignments.to(layer.mlp.down_proj.weight.device))
+            for layer, assignments in zip(model.model.layers, experts, strict=True)
         ]
-    )
-    assistant = torch.cat(
-        [written[1:] for written in mark_assistant_tokens(config=config, samples=samples)]
-    )
-    _print_layer_errors(routers=routers)
-    table = Table("Tokens", "Count", "KL", "CE error", title="Perfect router error")
-    for name, rows in (("all", errors), ("assistant", errors[assistant])):
-        kl, ce_error = rows.mean(dim=0).tolist()
-        table.add_row(name, str(len(rows)), f"{kl:.4f}", f"{ce_error:.4f}")
-    Console().print(table)
+        self.assistant = torch.cat(
+            [written[1:] for written in mark_assistant_tokens(config=config, samples=samples)]
+        )
+        count = self.assistant.sum().item()
+        self.caption = f"{len(self.assistant):,} tokens including {count:,} assistant tokens"
+        self.dense = _hidden_states(model=model, samples=samples, description="dense model")
+        self.results: dict[str, dict[str, str]] = {}
 
+    @torch.inference_mode()
+    def measure(self, *, routers: list[Router] | None = None) -> None:
+        if routers is None:
+            name = "Perfect router"
+            mlps = [
+                PerfectRouter(mlp=mlp, experts=experts, config=self.config)
+                for mlp, experts in self.layers
+            ]
+        else:
+            name = "Learned router"
+            mlps = routers
+            for router in routers:
+                router.eval()
+                router.error.zero_()
+        with routed_layers(model=self.model, mlps=mlps):
+            moe = _hidden_states(model=self.model, samples=self.samples, description=name)
 
-def _print_layer_errors(*, routers: list[PerfectRouter]) -> None:
-    errors = torch.stack([torch.cat(router.errors).mean() for router in routers])
-    table = Table("Layer", "Error", title="Perfect router layer error")
-    for name, error in [*enumerate(errors.tolist()), ("mean", errors.mean().item())]:
-        table.add_row(str(name), f"{error:.1%}")
-    Console().print(table)
+        errors = torch.cat(
+            [
+                _token_errors(model=self.model, tokens=tokens, dense=reference, moe=output)
+                for tokens, reference, output in zip(self.samples, self.dense, moe, strict=True)
+            ]
+        )
+        layers = [mlp.error.item() / self.total for mlp in mlps]
+        metrics = {f"Layer {index}": f"{error:.1%}" for index, error in enumerate(layers)}
+        metrics["Mean layer error"] = f"{fmean(layers):.1%}"
+        for label, rows in (("all tokens", errors), ("assistant tokens", errors[self.assistant])):
+            kl, ce_error = rows.mean(dim=0).tolist()
+            metrics[f"KL divergence ({label})"] = f"{kl:.4f}"
+            metrics[f"CE change ({label})"] = f"{ce_error:.4f}"
+        self.results[name] = metrics
+
+        table = Table("Metric", title="Error relative to the dense model", caption=self.caption)
+        for router_name in self.results:
+            table.add_column(router_name, justify="right")
+        for metric in metrics:
+            table.add_row(metric, *(result[metric] for result in self.results.values()))
+            if metric == "Mean layer error":
+                table.add_section()
+        Console().print(table)
 
 
 def _hidden_states(
     *, model: PreTrainedModel, samples: list[list[int]], description: str
 ) -> list[torch.Tensor]:
-    decoder = model.model
     hidden_states = []
     with terminal_progress() as progress:
         bar = progress.add_task(description, total=sum(map(len, samples)))
         for tokens in samples:
-            cache = DynamicCache(config=decoder.config)
             chunks = []
-            for chunk in torch.tensor(tokens, device=decoder.device).split(CHUNK):
-                output = decoder(input_ids=chunk[None], past_key_values=cache, use_cache=True)
-                chunks.append(output.last_hidden_state[0].cpu())
+            for chunk in replay(model=model, tokens=tokens):
+                chunks.append(chunk.cpu())
                 progress.advance(bar, len(chunk))
             hidden_states.append(torch.cat(chunks))
     return hidden_states

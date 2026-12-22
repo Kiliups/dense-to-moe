@@ -9,6 +9,16 @@ from utils.log import terminal_progress
 CHUNK = 2048
 
 
+def replay(
+    *, model: PreTrainedModel, tokens: list[int], chunk_size: int = CHUNK
+) -> Iterator[torch.Tensor]:
+    decoder = model.model
+    cache = DynamicCache(config=decoder.config)
+    for chunk in torch.tensor(tokens, device=decoder.device).split(chunk_size):
+        output = decoder(input_ids=chunk[None], past_key_values=cache, use_cache=True)
+        yield output.last_hidden_state[0]
+
+
 class ContributionGram:
     def __init__(self, *, projection: torch.nn.Linear) -> None:
         width = projection.in_features

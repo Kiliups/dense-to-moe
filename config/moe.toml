@@ -9,7 +9,7 @@ active_experts = 4
 
 train_tokens = 4_194_304
 
-router_epochs = 2
+router_epochs = 4
 layer_epochs = 2
 distill_epochs = 2
 
