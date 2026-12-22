@@ -1,0 +1,109 @@
+import random
+from enum import Enum
+from pathlib import Path
+from typing import cast
+
+import torch
+from inspect_ai.log import EvalLogInfo, EvalSample, list_eval_logs, read_eval_log_samples
+from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedModel
+
+from shared import MoeConfig
+from utils import SEED
+
+
+class SampleSplit(Enum):
+    TRAIN = "train"
+    VALIDATION = "validation"
+    TEST = "test"
+
+
+SPLIT_PERCENT = {SampleSplit.TRAIN: 70, SampleSplit.VALIDATION: 10, SampleSplit.TEST: 20}
+
+
+def load_model(*, config: MoeConfig) -> PreTrainedModel:
+    return AutoModelForCausalLM.from_pretrained(
+        config.model, dtype=torch.bfloat16, device_map="auto"
+    ).eval()
+
+
+def load_samples(*, config: MoeConfig, inspect_dir: Path) -> dict[SampleSplit, list[list[int]]]:
+    logs = sorted(list_eval_logs(str(inspect_dir)), key=lambda log: log.name)
+    tasks = [_split_task(log=log) for log in logs]
+    samples = {
+        split: _balance_tasks(
+            tasks=[task[split] for task in tasks],
+            budget=config.train_tokens * percent // SPLIT_PERCENT[SampleSplit.TRAIN],
+        )
+        for split, percent in SPLIT_PERCENT.items()
+    }
+    for split, conversations in samples.items():
+        if not conversations:
+            raise ValueError(f"No recorded model token IDs left for {split.value} in {inspect_dir}")
+    return samples
+
+
+def mark_assistant_tokens(*, config: MoeConfig, samples: list[list[int]]) -> list[torch.Tensor]:
+    tokenizer = AutoTokenizer.from_pretrained(config.model)
+    header = tokenizer.encode("<|im_start|>assistant\n", add_special_tokens=False)
+    turn_end = tokenizer.convert_tokens_to_ids("<|im_end|>")
+    marks = []
+    for tokens in samples:
+        written, writing = [], False
+        for position, token in enumerate(tokens, start=1):
+            written.append(writing)
+            if token == turn_end:
+                writing = False
+            elif tokens[max(0, position - len(header)) : position] == header:
+                writing = True
+        marks.append(torch.tensor(written))
+    return marks
+
+
+def _split_task(*, log: EvalLogInfo) -> dict[SampleSplit, list[list[int]]]:
+    samples = read_eval_log_samples(log, all_samples_required=False)
+    conversations = [tokens for sample in samples if (tokens := _last_tokens(sample=sample))]
+    random.Random(SEED).shuffle(conversations)  # noqa: S311
+    train = len(conversations) * SPLIT_PERCENT[SampleSplit.TRAIN] // 100
+    validation = len(conversations) * SPLIT_PERCENT[SampleSplit.VALIDATION] // 100
+    return {
+        SampleSplit.TRAIN: conversations[:train],
+        SampleSplit.VALIDATION: conversations[train : train + validation],
+        SampleSplit.TEST: conversations[train + validation :],
+    }
+
+
+def _balance_tasks(*, tasks: list[list[list[int]]], budget: int) -> list[list[int]]:
+    samples = []
+    smallest_first = sorted(tasks, key=lambda conversations: sum(map(len, conversations)))
+    for index, conversations in enumerate(smallest_first):
+        share = budget // (len(tasks) - index)
+        kept = _fit_budget(conversations=conversations, budget=share)
+        samples += kept
+        budget -= sum(map(len, kept))
+    return samples
+
+
+def _fit_budget(*, conversations: list[list[int]], budget: int) -> list[list[int]]:
+    result = []
+    shortest_first = sorted(conversations, key=len)
+    for index, tokens in enumerate(shortest_first):
+        share = budget // (len(shortest_first) - index)
+        if kept := tokens[:share]:
+            result.append(kept)
+            budget -= len(kept)
+    return result
+
+
+def _last_tokens(*, sample: EvalSample) -> list[int]:
+    for event in reversed(sample.events):
+        if event.event != "model" or event.origin not in (None, "agent") or event.error:
+            continue
+        if not event.call or event.call.error:
+            continue
+        match event.call.response:
+            case {
+                "prompt_token_ids": list() as prompt,
+                "choices": [{"token_ids": list() as output}, *_],
+            }:
+                return cast("list[int]", prompt + output)
+    return []
