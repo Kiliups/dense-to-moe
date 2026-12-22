@@ -5,8 +5,8 @@ import torch
 from moe.a_calibration import Calibration
 from moe.b_replay import compute_layer_grams
 from moe.c_clustering import find_experts
-from moe.d_error import Evaluator
-from moe.e_router import create_routers, train_routers
+from moe.d_router import create_routers, train_routers
+from moe.error import Evaluator
 from moe.utils import STAGE_RESULTS, SampleSplit, Stage, load_model, load_samples, reuse_results
 from shared import MoeConfig, load_config
 

@@ -8,7 +8,7 @@ from transformers import PreTrainedModel
 
 from moe.b_replay import CHUNK, replay
 from moe.c_clustering import SHARED_EXPERT
-from moe.e_router import Router, mlp_activations, routed_layers
+from moe.d_router import Router, mlp_activations, routed_layers
 from moe.utils import mark_assistant_tokens
 from shared import MoeConfig
 from utils.log import terminal_progress
