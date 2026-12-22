@@ -30,6 +30,7 @@ The goal is an MoE that matches the dense INT4 model on the benchmarks. Any spee
 
 * Run `.venv/bin/ruff check src` and `.venv/bin/ruff format --check src`.
 * Run Python with `nix develop -c .venv/bin/python`. For numerical changes, use a temporary script to compare a tiny random CPU model against a direct calculation.
+* Keep local commands short. Do not run training, clustering or the full pipeline locally, even on a tiny model. Do not wait on jobs with long sleeps. Ask the user before starting anything that takes more than a minute.
 * State what remains untested on the H100. Distinguish measured time and memory use from estimates.
 
 ## Working with the user
