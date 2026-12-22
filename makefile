@@ -35,7 +35,7 @@ moe: run
 
 logs:
 	$(if $(and $(SERVER),$(filter /%,$(REMOTE_DIR)),$(REMOTE)),,$(error Usage: make logs <gpu> <absolute remote dir>, with REMOTE set in .env))
-	rsync -az --delete --info=progress2 --no-inc-recursive $(subst <gpu>,$(SERVER),$(REMOTE)):$(REMOTE_DIR)/ logs/
+	rsync -azH --delete --info=progress2 --no-inc-recursive $(subst <gpu>,$(SERVER),$(REMOTE)):$(REMOTE_DIR)/ logs/
 
 clean:
 	docker ps -aq --filter 'label=$(LABEL)' | xargs -r docker rm -f

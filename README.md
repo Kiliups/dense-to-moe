@@ -26,12 +26,17 @@ cp .env.example .env   # then set HF_TOKEN
 ## Usage
 
 ```sh
-make moe                         # convert the model
-make benchmark                   # benchmark the model in config/benchmark.toml
-make run                         # open a shell in the container
-make logs h100 /remote/storage   # copy a server's logs to ./logs
-make clean                       # remove the project's containers and images
+make moe                             # convert the model
+make moe ARGS="--resume calibration" # reuse the latest calibration
+make moe ARGS="--resume experts"     # also reuse its experts
+make moe ARGS="--resume routers"     # also reuse its routers
+make benchmark                       # benchmark the model in config/benchmark.toml
+make run                             # open a shell in the container
+make logs h100 /remote/storage       # copy a server's logs to ./logs
+make clean                           # remove the project's containers and images
 ```
+
+A resumed run hard links the results of the latest run that has them into its own log directory, so they take no extra space. It does not check whether the settings or the code changed. After such a change, resume from the last stage that it does not affect.
 
 The correction cache uses up to half of available host RAM.
 

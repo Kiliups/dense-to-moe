@@ -1,5 +1,7 @@
+import json
 import random
-from enum import Enum
+import subprocess
+from enum import Enum, StrEnum
 from pathlib import Path
 from typing import cast
 
@@ -9,6 +11,13 @@ from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedModel
 
 from shared import MoeConfig
 from utils import SEED
+from utils.log import logger
+
+
+class Stage(StrEnum):
+    CALIBRATION = "calibration"
+    EXPERTS = "experts"
+    ROUTERS = "routers"
 
 
 class SampleSplit(Enum):
@@ -17,10 +26,37 @@ class SampleSplit(Enum):
     TEST = "test"
 
 
+STAGE_RESULTS = {
+    Stage.CALIBRATION: "inspect",
+    Stage.EXPERTS: "clusters.pt",
+    Stage.ROUTERS: "routers.pt",
+}
 SPLIT_PERCENT = {SampleSplit.TRAIN: 70, SampleSplit.VALIDATION: 10, SampleSplit.TEST: 20}
 
 
+def reuse_results(*, log: Path, stage: Stage) -> None:
+    """Hard link the results up to this stage from the latest run that has them."""
+    names = ["results.json", *STAGE_RESULTS.values()][: list(Stage).index(stage) + 2]
+    runs = [
+        run
+        for run in log.parents[1].glob("*/*")
+        if all((run / name).exists() for name in names) and _calibration_succeeded(run=run)
+    ]
+    if not runs:
+        raise ValueError(f"No run to resume from after {stage}")
+    latest = max(runs, key=lambda run: run.name)
+    logger.info("reusing results from %s", latest)
+    subprocess.run(["cp", "-al", *(latest / name for name in names), log], check=True)  # noqa: S607
+
+
+def _calibration_succeeded(*, run: Path) -> bool:
+    results = json.loads((run / "results.json").read_text())
+    return bool(results) and all(result["status"] == "success" for result in results)
+
+
 def load_model(*, config: MoeConfig) -> PreTrainedModel:
+    # cuDNN attention allocates memory outside PyTorch's allocator as the cache grows.
+    torch.backends.cuda.enable_cudnn_sdp(False)  # noqa: FBT003
     return AutoModelForCausalLM.from_pretrained(
         config.model, dtype=torch.bfloat16, device_map="auto"
     ).eval()

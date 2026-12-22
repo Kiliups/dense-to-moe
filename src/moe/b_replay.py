@@ -43,8 +43,6 @@ def compute_layer_grams(
     layers, layer_types, norm = decoder.layers, decoder.config.layer_types, decoder.norm
     # The next layer needs the unnormalized residual stream.
     decoder.norm = torch.nn.Identity()
-    # cuDNN attention allocates memory outside PyTorch's allocator as the cache grows.
-    torch.backends.cuda.enable_cudnn_sdp(False)  # noqa: FBT003
     conversations = [
         [
             decoder.embed_tokens(chunk[None]).cpu()
