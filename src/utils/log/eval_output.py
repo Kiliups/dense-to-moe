@@ -2,6 +2,7 @@ import json
 import time
 from collections.abc import Callable
 from enum import Enum
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +16,9 @@ from rich.table import Table
 from utils.log.logger import LOG_TIME_FORMAT, logger
 
 
+@cache
 def tidy_inspect_output() -> None:
+    # Calibration and benchmarking share a process. Wrap Inspect's Docker calls only once.
     for name in ("compose_build", "compose_pull"):
         setattr(inspect_docker, name, _quiet(compose=getattr(inspect_docker, name)))
     inspect_docker.print = lambda *_: None  # pyright: ignore[reportAttributeAccessIssue]
