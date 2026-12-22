@@ -7,7 +7,7 @@ Converts a dense LLM into a mixture of experts (MoE) that runs on vLLM. It split
 `make moe` runs these steps.
 
 1. **Calibration.** vLLM serves the dense model while [Inspect](https://inspect.aisi.org.uk) runs SWE-rebench (July 2026), FACET Terminal and OpenScience on it. The token ids become the training data. The samples cover the start, middle and end of the conversations.
-2. **Experts.** Balanced k-means groups each layer's neurons by their activations into 64 experts of 192 neurons. The other 5120 neurons form the shared expert.
+2. **Experts.** Balanced k-means groups each layer's neurons by their activations into 64 experts of 192 neurons. The other 5120 neurons form the shared expert. They are the ones with the largest squared contribution to the MLP output, summed over all tokens. A perfect router then picks the best 4 experts for each token of held out conversations. The console shows the error of each layer, which is the length of the difference between the dense and the MoE MLP output divided by the length of the dense one, averaged over the tokens. It also shows the KL from the dense model and how much the cross entropy rises, for all tokens and for the assistant's tokens alone.
 3. **Tuning.** Routers learn to pick 4 experts per token. Low-rank corrections recover each layer's dense output, with more rank for the most sensitive layers. Distillation then trains the whole MoE against the dense logits.
 4. **MTP.** The multi-token prediction head becomes an MoE too, so vLLM can still draft tokens with it.
 5. **Export.** GPTQ quantizes the weights to INT4 layer by layer and writes a compressed-tensors Qwen3.5 MoE checkpoint for vLLM. The INT4 MoE is then scored against the dense logits.
