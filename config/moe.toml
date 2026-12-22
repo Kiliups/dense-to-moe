@@ -2,40 +2,27 @@ model = "Qwen/Qwen3.8-27B"
 context = 163840
 kv = "fp8_e4m3"
 min_p = 0.0
-# The 17408 neurons per layer not in an expert are shared: 17408 - 64 * 192 = 5120.
+
 experts = 64
 expert_width = 192
 active_experts = 4
 
-calibration_tokens = 3_145_728
-validation_tokens = 98_304
-error_tokens = 262_144
+train_tokens = 4_194_304
+
 router_epochs = 2
 layer_epochs = 2
 distill_epochs = 2
-distill_patience = 2
-# Each 2048-token target can see up to this many preceding tokens.
-distill_prefix = 2048
-top1_weight = 0.1
-margin_weight = 0.1
-reconstruction_routing = true
-# Disable INT4 export to experiment with different numbers of active experts per layer.
-quantize = true
 
 [samples]
-swe_rebench_v2 = 64
-facet_terminal = 64
-open_science = 512
+swe_rebench = 48
+facet_terminal = 48
+open_science = 384
 
-# A quick check of the exported MoE. The full benchmark is make benchmark.
 [benchmark_samples]
 gpqa_diamond = 20
 openai_mmmlu = 30
 terminal_bench = 7
 deep_swe = 7
-
-[v100]
-parallel = 2
 
 [h100]
 parallel = 16

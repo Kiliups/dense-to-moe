@@ -6,7 +6,7 @@ Converts a dense LLM into a mixture of experts (MoE) that runs on vLLM. It split
 
 `make moe` runs these steps.
 
-1. **Calibration.** vLLM serves the dense model while [Inspect](https://inspect.aisi.org.uk) runs SWE-rebench V2, FACET Terminal and OpenScience on it. The token ids become the training data. The samples cover the start, middle and end of the conversations.
+1. **Calibration.** vLLM serves the dense model while [Inspect](https://inspect.aisi.org.uk) runs SWE-rebench (July 2026), FACET Terminal and OpenScience on it. The token ids become the training data. The samples cover the start, middle and end of the conversations.
 2. **Experts.** Balanced k-means groups each layer's neurons by their activations into 64 experts of 192 neurons. The other 5120 neurons form the shared expert.
 3. **Tuning.** Routers learn to pick 4 experts per token. Low-rank corrections recover each layer's dense output, with more rank for the most sensitive layers. Distillation then trains the whole MoE against the dense logits.
 4. **MTP.** The multi-token prediction head becomes an MoE too, so vLLM can still draft tokens with it.
@@ -27,8 +27,6 @@ cp .env.example .env   # then set HF_TOKEN
 
 ```sh
 make moe                         # convert the model
-make moe ARGS=--resume           # reuse the latest calibration
-make moe ARGS=--resume-experts   # also reuse experts and matching completed training stages
 make benchmark                   # benchmark the model in config/benchmark.toml
 make run                         # open a shell in the container
 make logs h100 /remote/storage   # copy a server's logs to ./logs

@@ -1,6 +1,5 @@
-import re
-import zipfile
 from pathlib import Path
+from zipfile import ZipFile
 
 from huggingface_hub import hf_hub_download
 from inspect_ai import Task, task_with
@@ -8,15 +7,13 @@ from inspect_ai.dataset import FieldSpec, hf_dataset
 from inspect_ai.scorer import Score, Scorer, Target, accuracy, scorer, stderr
 from inspect_ai.solver import TaskState
 from inspect_ai.util import sandbox
-from inspect_harbor._harbor.hub import HubClient
+from inspect_harbor import swe_rebench_07_2026
 from inspect_harbor._harbor.scorer import harbor_scorer
 from inspect_harbor._harbor.task import harbor
 
 from shared import MoeConfig, Phase, TaskRunner
 
-FACET_DIR = Path.home() / ".cache" / "facet"
-NFS_LOG_BUFFER = 32
-HARBOR_RETRIES = 6
+FACET_DIR = Path.home() / ".cache" / "facet" / "FACET-Terminal-Tasks"
 
 
 class Calibration(TaskRunner[MoeConfig]):
@@ -25,20 +22,14 @@ class Calibration(TaskRunner[MoeConfig]):
         self._eval_args = {
             "log_model_api": True,
             "extra_body": {"return_token_ids": True},
-            # Inspect rewrites the whole .eval archive on every flush.
-            "log_buffer": NFS_LOG_BUFFER if config.nfs else None,
+            "log_buffer": 32,
         }
 
     def _tasks(self) -> list[Phase]:
-        return [Phase(tasks=[self._swe_rebench_v2, self._facet_terminal, self._open_science])]
+        return [Phase(tasks=[self._swe_rebench, self._facet_terminal, self._open_science])]
 
-    def _swe_rebench_v2(self) -> Task:
-        HubClient.retry_attempts = HARBOR_RETRIES
-        return task_with(
-            harbor(package_name="ibragim-badertdinov/swe-rebench-v2.1-rl", n_tasks=100),
-            name="swe_rebench_v2",
-            solver=self._agent(),
-        )
+    def _swe_rebench(self) -> Task:
+        return task_with(swe_rebench_07_2026(), solver=self._agent())
 
     def _facet_terminal(self) -> Task:
         if not FACET_DIR.is_dir():
@@ -47,17 +38,13 @@ class Calibration(TaskRunner[MoeConfig]):
                 "FACET-Terminal-Tasks.zip",
                 repo_type="dataset",
             )
-            zipfile.ZipFile(archive).extractall(FACET_DIR)
-        tasks = FACET_DIR / "FACET-Terminal-Tasks"
-        for config in tasks.glob("*/task.toml"):
-            name = f'name = "facet-terminal/{config.parent.name}"'
-            updated, count = re.subn(
-                r'^name = "FACET-Terminal"$', name, config.read_text(), flags=re.MULTILINE
-            )
-            if count:
-                config.write_text(updated)
+            with ZipFile(archive) as tasks:
+                tasks.extractall(FACET_DIR.parent)
+            for config in FACET_DIR.glob("*/task.toml"):
+                name = f'name = "facet-terminal/{config.parent.name}"'
+                config.write_text(config.read_text().replace('name = "FACET-Terminal"', name, 1))
         return task_with(
-            harbor(path=tasks),
+            harbor(path=FACET_DIR),
             name="facet_terminal",
             solver=self._agent(),
             scorer=_facet_scorer(),
@@ -78,13 +65,14 @@ class Calibration(TaskRunner[MoeConfig]):
 @scorer(metrics=[accuracy(), stderr()])
 def _facet_scorer() -> Scorer:
     verify = harbor_scorer()
-    # The verifiers skip installing uv if they find it. astral.sh resets most of their downloads.
+    # Bundled binaries spare verifiers an unreliable download from astral.sh.
     binaries = [Path("/usr/local/bin/uv"), Path("/usr/local/bin/uvx")]
 
     async def score(state: TaskState, target: Target) -> Score | None:  # noqa: PLR0917
+        env = sandbox()
         for binary in binaries:
-            await sandbox().write_file(str(binary), binary.read_bytes())
-            await sandbox().exec(["chmod", "+x", str(binary)])
+            await env.write_file(str(binary), binary.read_bytes())
+        await env.exec(["chmod", "+x", *map(str, binaries)])
         return await verify(state, target)
 
     return score
