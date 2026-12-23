@@ -2,6 +2,7 @@ import json
 import time
 from collections.abc import Callable
 from enum import Enum
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,7 @@ from rich.table import Table
 from utils.log.logger import LOG_TIME_FORMAT, logger
 
 
+@cache
 def tidy_inspect_output() -> None:
     inspect_docker.compose_pull = _quiet(compose=inspect_docker.compose_pull)
     inspect_docker.print = lambda *_: None  # pyright: ignore[reportAttributeAccessIssue]
