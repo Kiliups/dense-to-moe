@@ -23,6 +23,7 @@ from inspect_ai.model import (
 from inspect_ai.solver import Generate, Solver, TaskState, solver
 from inspect_ai.tool import ToolInfo, bash, python, update_plan
 from inspect_ai.util import ComposeBuild, ComposeConfig, time_limit
+from inspect_harbor._harbor.hub import HubClient
 from rich.console import Console
 from rich.progress import track
 
@@ -35,6 +36,7 @@ CLIENT_TIMEOUT = 3 * 60 * 60
 PULL_WORKERS = 12
 PULL_ATTEMPTS = 5
 PULL_RETRY_SECONDS = 10
+HUB_ATTEMPTS = 12
 AGENT_TIMEOUT_FACTOR = 8
 
 
@@ -75,6 +77,8 @@ class TaskRunner[C: TaskConfig](ABC):
             raise SystemExit(1)
 
     def _prepare_tasks(self) -> None:
+        # A single request that runs out of retries aborts the whole dataset.
+        HubClient.retry_attempts = HUB_ATTEMPTS
         self._prepared_tasks = []
         self._skipped_tasks = []
         for phase in self._tasks():
