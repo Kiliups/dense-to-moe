@@ -15,9 +15,9 @@ layer_epochs = 2
 distill_epochs = 2
 
 [samples]
-swe_rebench = 32
-facet_terminal = 64
-open_science = 384
+swe_rebench = 48
+facet_terminal = 80
+open_science = 480
 
 [benchmark_samples]
 gpqa_diamond = 20
@@ -26,12 +26,12 @@ terminal_bench = 7
 deep_swe = 7
 
 [h100]
-parallel = 12
-swe_parallel = 8
+parallel = 32
+agent_parallel = 8
 draft = 3
 
 [a100]
 tensor_parallel = 4
 parallel = 32
-swe_parallel = 32
+agent_parallel = 32
 draft = 3
