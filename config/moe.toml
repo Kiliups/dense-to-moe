@@ -15,9 +15,9 @@ layer_epochs = 2
 distill_epochs = 2
 
 [samples]
-swe_rebench = 48
-facet_terminal = 80
-open_science = 480
+swe_rebench = 16
+facet_terminal = 32
+open_science = 512
 
 [benchmark_samples]
 gpqa_diamond = 20
