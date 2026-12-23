@@ -26,7 +26,10 @@ class Calibration(TaskRunner[MoeConfig]):
         }
 
     def _tasks(self) -> list[Phase]:
-        return [Phase(tasks=[self._swe_rebench, self._facet_terminal, self._open_science])]
+        return [
+            Phase(tasks=[self._facet_terminal, self._open_science]),
+            Phase(tasks=[self._swe_rebench], overrides={"parallel": self._config.swe_parallel}),
+        ]
 
     def _swe_rebench(self) -> Task:
         return task_with(swe_rebench_07_2026(), solver=self._agent())

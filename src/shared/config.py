@@ -50,6 +50,7 @@ class BenchmarkConfig(TaskConfig):
 
 @dataclass(kw_only=True)
 class MoeConfig(TaskConfig):
+    swe_parallel: int
     experts: int
     expert_width: int
     active_experts: int

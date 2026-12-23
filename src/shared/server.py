@@ -21,6 +21,9 @@ STARTUP_SECONDS = 1 * 60 * 60
 STOP_SECONDS = 30
 
 V100_ARGS = [
+    # The V100 has no BF16.
+    "--dtype",
+    "half",
     "--attention-backend",
     "FLASH_ATTN_V100",
     "--max-num-batched-tokens",
@@ -47,6 +50,8 @@ V100_ARGS = [
 ]
 
 DEFAULT_ARGS = [
+    "--dtype",
+    "bfloat16",
     "--attention-backend",
     "FLASHINFER",
     "--max-num-batched-tokens",
@@ -104,9 +109,6 @@ def _build_command(*, config: Config) -> list[str]:
         MODEL_NAME,
         "--port",
         str(PORT),
-        # The V100 has no BF16, so all GPUs use FP16 to stay comparable.
-        "--dtype",
-        "half",
         "--kv-cache-dtype",
         config.kv,
         "--cpu-offload-gb",
