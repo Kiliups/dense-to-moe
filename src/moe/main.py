@@ -31,6 +31,7 @@ def main() -> None:
     else:
         grams = compute_layer_grams(model=model, samples=train, config=config)
         experts = find_experts(grams=grams, config=config)
+        del grams  # about 78 GB of CPU memory
         torch.save(experts.short(), experts_path)
     evaluator = Evaluator(model=model, samples=test, config=config)
     for name, groups in (

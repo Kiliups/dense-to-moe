@@ -1,4 +1,3 @@
-from collections.abc import Iterable
 from itertools import combinations
 
 import torch
@@ -6,13 +5,20 @@ from sklearn.cluster import kmeans_plusplus
 
 from shared import MoeConfig
 from utils import SEED
+from utils.log import logger, terminal_progress
 
 SHARED_EXPERT = -1
 MINIMUM_GAIN = 1e-9
 
 
-def find_experts(*, grams: Iterable[torch.Tensor], config: MoeConfig) -> torch.Tensor:
-    return torch.stack([_cluster_layer(gram=gram, config=config).cpu() for gram in grams])
+def find_experts(*, grams: list[torch.Tensor], config: MoeConfig) -> torch.Tensor:
+    with terminal_progress() as progress:
+        experts = [
+            _cluster_layer(gram=gram.cuda(), config=config).cpu()
+            for gram in progress.track(grams, description="clustering")
+        ]
+    logger.info("clustered all %d layers", len(grams))
+    return torch.stack(experts)
 
 
 def shuffle_experts(*, experts: torch.Tensor) -> torch.Tensor:

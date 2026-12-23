@@ -6,7 +6,7 @@ from transformers import DynamicCache, PreTrainedModel
 
 from moe.utils import weigh_tokens
 from shared import MoeConfig
-from utils.log import terminal_progress
+from utils.log import logger, terminal_progress
 
 CHUNK = 2048
 
@@ -35,13 +35,15 @@ class ContributionGram:
         direction = normalize(output[0].float(), dim=-1).to(activations.dtype)
         contributions = activations.float() * (direction @ projection.weight).float()
         weights = next(self.token_weights).to(contributions.device)
+        torch.backends.cuda.matmul.allow_tf32 = True
         self.gram.addmm_(contributions.T, contributions * weights[:, None])
+        torch.backends.cuda.matmul.allow_tf32 = False
 
 
 @torch.inference_mode()
 def compute_layer_grams(
     *, model: PreTrainedModel, samples: list[list[int]], config: MoeConfig
-) -> Iterator[torch.Tensor]:
+) -> list[torch.Tensor]:
     decoder = model.model
     device = decoder.device
     layers, layer_types, norm = decoder.layers, decoder.config.layer_types, decoder.norm
@@ -55,33 +57,33 @@ def compute_layer_grams(
         for tokens in samples
     ]
     token_weights = weigh_tokens(config=config, samples=samples)
+    grams = []
 
-    for index, layer in enumerate(layers):
-        decoder.layers = torch.nn.ModuleList([layer])
-        # Mask construction requires a full attention entry even for linear attention.
-        decoder.config.layer_types = [layer_types[index], "full_attention"]
-        attention = getattr(layer, "linear_attn", None) or layer.self_attn
-        attention.layer_idx = 0
+    with terminal_progress() as progress:
+        bar = progress.add_task("replaying", total=len(layers) * sum(map(len, samples)))
+        for index, layer in enumerate(layers):
+            decoder.layers = torch.nn.ModuleList([layer])
+            # Mask construction requires a full attention entry even for linear attention.
+            decoder.config.layer_types = [layer_types[index], "full_attention"]
+            attention = getattr(layer, "linear_attn", None) or layer.self_attn
+            attention.layer_idx = 0
 
-        projection = layer.mlp.down_proj
-        contributions = ContributionGram(projection=projection)
-        with (
-            projection.register_forward_hook(contributions.record),
-            terminal_progress() as progress,
-        ):
-            bar = progress.add_task(
-                f"layer {index + 1}/{len(layers)}", total=sum(map(len, samples))
-            )
-            for chunks, weights in zip(conversations, token_weights, strict=True):
-                contributions.token_weights = iter(weights.split(CHUNK))
-                cache = DynamicCache(config=decoder.config)
-                for position, chunk in enumerate(chunks):
-                    output = decoder(
-                        inputs_embeds=chunk.to(device), past_key_values=cache, use_cache=True
-                    )
-                    chunks[position] = output.last_hidden_state.cpu()
-                    progress.advance(bar, chunk.shape[1])
-        attention.layer_idx = index
-        yield contributions.gram
+            projection = layer.mlp.down_proj
+            contributions = ContributionGram(projection=projection)
+            progress.update(bar, description=f"replaying layer {index + 1}/{len(layers)}")
+            with projection.register_forward_hook(contributions.record):
+                for chunks, weights in zip(conversations, token_weights, strict=True):
+                    contributions.token_weights = iter(weights.split(CHUNK))
+                    cache = DynamicCache(config=decoder.config)
+                    for position, chunk in enumerate(chunks):
+                        output = decoder(
+                            inputs_embeds=chunk.to(device), past_key_values=cache, use_cache=True
+                        )
+                        chunks[position] = output.last_hidden_state.cpu()
+                        progress.advance(bar, chunk.shape[1])
+            attention.layer_idx = index
+            grams.append(contributions.gram.cpu())
 
     decoder.layers, decoder.config.layer_types, decoder.norm = layers, layer_types, norm
+    logger.info("replayed all %d layers", len(layers))
+    return grams
