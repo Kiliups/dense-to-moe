@@ -50,9 +50,9 @@ def _start_experts(*, similarity: torch.Tensor, config: MoeConfig) -> list[torch
 
 
 def _swap_best(*, similarity: torch.Tensor, first: torch.Tensor, second: torch.Tensor) -> bool:
-    between = similarity[first][:, second]
-    first_gain = between.sum(dim=1) - similarity[first][:, first].sum(dim=1)
-    second_gain = between.sum(dim=0) - similarity[second][:, second].sum(dim=1)
+    between = similarity[first[:, None], second]
+    first_gain = between.sum(dim=1) - similarity[first[:, None], first].sum(dim=1)
+    second_gain = between.sum(dim=0) - similarity[second[:, None], second].sum(dim=1)
     gain = first_gain[:, None] + second_gain - 2 * between
 
     i, j = divmod(int(gain.argmax()), len(second))
