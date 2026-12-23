@@ -1,9 +1,11 @@
+import atexit
 import logging
 import re
+import subprocess
 import sys
 from functools import cache
 from pathlib import Path
-from typing import Any, TextIO
+from typing import IO, Any, TextIO, cast
 
 from rich.console import Console
 from rich.logging import RichHandler
@@ -23,7 +25,7 @@ _TERMINAL_ONLY = re.compile(r"^.*\r|\x1b\[[0-9;]*[A-Za-z]| +$", re.MULTILINE)
 
 
 class _Tee:
-    def __init__(self, *, stream: TextIO, file: TextIO) -> None:
+    def __init__(self, *, stream: TextIO, file: IO[str]) -> None:
         self._stream = stream
         self._file = file
         self._line = ""  # unfinished, so a carriage return can still overwrite it
@@ -42,8 +44,22 @@ def terminal_progress() -> Progress:
     return Progress(console=Console(file=sys.__stderr__), transient=True)
 
 
+def open_log(*, path: Path) -> IO[str]:
+    """Write through a separate process, because the network share can stall for minutes."""
+    with path.open("a") as file:
+        writer = subprocess.Popen(
+            ["cat"],  # noqa: S607
+            stdin=subprocess.PIPE,
+            stdout=file,
+            text=True,
+            start_new_session=True,
+        )
+    atexit.register(writer.communicate)
+    return cast("IO[str]", writer.stdin)
+
+
 @cache
 def log_to(*, path: Path) -> None:
-    file = path.open("a")
+    file = open_log(path=path)
     sys.stdout = _Tee(stream=sys.stdout, file=file)  # type: ignore[assignment]
     sys.stderr = _Tee(stream=sys.stderr, file=file)  # type: ignore[assignment]

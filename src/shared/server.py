@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.request import urlopen
 
 from shared.config import GPU, Config
-from utils.log import logger
+from utils.log import logger, open_log
 
 MODEL_NAME = "qwen3.8-27b"
 PORT = 8000
@@ -67,7 +67,7 @@ def serve_model(*, config: Config) -> Iterator[None]:
     log_path = config.log / "server.log"
     logger.info("starting server, output: %s", log_path)
     # Each phase starts its own server, so the later ones append.
-    with log_path.open("a") as log:
+    with open_log(path=log_path) as log:
         process = subprocess.Popen(
             _build_command(config=config),
             stdout=log,

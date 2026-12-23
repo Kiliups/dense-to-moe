@@ -75,5 +75,5 @@ def _summarize(*, log: EvalLog) -> dict[str, Any]:
         "started_at": log.stats.started_at,
         "completed_at": log.stats.completed_at,
         "error": log.error.message if log.error else None,
-        "log": log.location,
+        "log": Path(log.location).name,
     }

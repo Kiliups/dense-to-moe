@@ -1,4 +1,5 @@
 import math
+import shutil
 import subprocess
 import sys
 import time
@@ -6,6 +7,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any, override
 
 from inspect_ai import Task, task_with
@@ -121,6 +123,7 @@ class TaskRunner[C: TaskConfig](ABC):
         model = f"vllm/{MODEL_NAME}"
         set_model_info(model, ModelInfo(context_length=self._config.context))
         logs = []
+        local_logs = Path.home() / ".cache" / "inspect-logs" / self._config.log.name
         for number, (config, tasks) in enumerate(self._prepared_tasks, start=1):
             logger.info(f"phase {number}/{len(self._prepared_tasks)}")
             # The server restarts per phase, since its settings may change.
@@ -138,10 +141,11 @@ class TaskRunner[C: TaskConfig](ABC):
                     max_connections=config.parallel,
                     max_sandboxes=config.parallel,
                     sandbox_prebuilt=True,
-                    log_dir=str(config.log / "inspect"),
+                    log_dir=str(local_logs),
                     display="plain",
                     **(self._eval_args or {}),
                 )
+        shutil.move(local_logs, self._config.log / "inspect")
         return logs
 
     def _limit_samples(self, *, task: Task, name: str) -> Task:
