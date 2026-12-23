@@ -28,6 +28,8 @@ ENV HOME=/home/app
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
 ENV UV_LINK_MODE=copy
+# The container's user cannot write bytecode, so without this every start recompiles vLLM.
+ENV UV_COMPILE_BYTECODE=1
 RUN --mount=type=cache,target=/home/app/.cache/uv \
     uv sync --locked --no-dev --extra "$COMPUTE_CAPABILITY"
 COPY config config
