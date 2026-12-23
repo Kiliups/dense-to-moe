@@ -35,7 +35,10 @@ class PerfectRouter(torch.nn.Module):
         expert_activations = activations[0][:, self.members]
         expert_weights = projection.weight[:, self.members]
         outputs = torch.einsum("tew,hew->teh", expert_activations, expert_weights).float()
-        chosen = self._choose_experts(overlaps=outputs @ outputs.mT)
+        torch.backends.cuda.matmul.allow_tf32 = True  # TF32 holds the BF16 outputs exactly
+        overlaps = outputs @ outputs.mT
+        torch.backends.cuda.matmul.allow_tf32 = False
+        chosen = self._choose_experts(overlaps=overlaps)
         moe = linear(activations * (chosen[:, self.experts] | self.shared), projection.weight)
         errors = (dense - moe).float().norm(dim=-1) / dense.float().norm(dim=-1)
         self.error += errors.sum()
