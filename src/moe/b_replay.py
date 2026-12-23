@@ -4,6 +4,8 @@ import torch
 from torch.nn.functional import normalize
 from transformers import DynamicCache, PreTrainedModel
 
+from moe.utils import weigh_tokens
+from shared import MoeConfig
 from utils.log import terminal_progress
 
 CHUNK = 2048
@@ -23,6 +25,7 @@ class ContributionGram:
     def __init__(self, *, projection: torch.nn.Linear) -> None:
         width = projection.in_features
         self.gram = projection.weight.new_zeros(width, width, dtype=torch.float32)
+        self.token_weights: Iterator[torch.Tensor] = iter(())
 
     def record(  # noqa: PLR0917
         self, projection: torch.nn.Linear, inputs: tuple[torch.Tensor], output: torch.Tensor
@@ -31,12 +34,13 @@ class ContributionGram:
         activations = inputs[0][0]
         direction = normalize(output[0].float(), dim=-1).to(activations.dtype)
         contributions = activations.float() * (direction @ projection.weight).float()
-        self.gram.addmm_(contributions.T, contributions)
+        weights = next(self.token_weights).to(contributions.device)
+        self.gram.addmm_(contributions.T, contributions * weights[:, None])
 
 
 @torch.inference_mode()
 def compute_layer_grams(
-    *, model: PreTrainedModel, samples: list[list[int]]
+    *, model: PreTrainedModel, samples: list[list[int]], config: MoeConfig
 ) -> Iterator[torch.Tensor]:
     decoder = model.model
     device = decoder.device
@@ -50,6 +54,7 @@ def compute_layer_grams(
         ]
         for tokens in samples
     ]
+    token_weights = weigh_tokens(config=config, samples=samples)
 
     for index, layer in enumerate(layers):
         decoder.layers = torch.nn.ModuleList([layer])
@@ -67,7 +72,8 @@ def compute_layer_grams(
             bar = progress.add_task(
                 f"layer {index + 1}/{len(layers)}", total=sum(map(len, samples))
             )
-            for chunks in conversations:
+            for chunks, weights in zip(conversations, token_weights, strict=True):
+                contributions.token_weights = iter(weights.split(CHUNK))
                 cache = DynamicCache(config=decoder.config)
                 for position, chunk in enumerate(chunks):
                     output = decoder(

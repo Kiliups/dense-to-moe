@@ -29,7 +29,7 @@ def main() -> None:
     if experts_path.exists():
         experts = torch.load(experts_path).long()
     else:
-        grams = compute_layer_grams(model=model, samples=train)
+        grams = compute_layer_grams(model=model, samples=train, config=config)
         experts = find_experts(grams=grams, config=config)
         torch.save(experts.short(), experts_path)
     evaluator = Evaluator(model=model, experts=experts, samples=test, config=config)

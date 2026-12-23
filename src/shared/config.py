@@ -54,6 +54,7 @@ class MoeConfig(TaskConfig):
     expert_width: int
     active_experts: int
     train_tokens: int
+    assistant_weight: float  # relative to prompt and tool output tokens
     router_epochs: int
     layer_epochs: int
     distill_epochs: int

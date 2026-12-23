@@ -8,6 +8,7 @@ expert_width = 192
 active_experts = 4
 
 train_tokens = 4_194_304
+assistant_weight = 2.0
 
 router_epochs = 4
 layer_epochs = 2

@@ -95,6 +95,14 @@ def mark_assistant_tokens(*, config: MoeConfig, samples: list[list[int]]) -> lis
     return marks
 
 
+def weigh_tokens(*, config: MoeConfig, samples: list[list[int]]) -> list[torch.Tensor]:
+    # Each position predicts the next token. The first mark is never set, so the last weight is one.
+    return [
+        torch.where(written.roll(-1), config.assistant_weight, 1.0)
+        for written in mark_assistant_tokens(config=config, samples=samples)
+    ]
+
+
 def _split_task(*, log: EvalLogInfo) -> dict[SampleSplit, list[list[int]]]:
     samples = read_eval_log_samples(log, all_samples_required=False)
     conversations = [tokens for sample in samples if (tokens := _last_tokens(sample=sample))]

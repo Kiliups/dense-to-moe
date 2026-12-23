@@ -10,6 +10,7 @@ from transformers import PreTrainedModel
 
 from moe.b_replay import replay
 from moe.c_clustering import SHARED_EXPERT
+from moe.utils import weigh_tokens
 from shared import MoeConfig
 from utils import SEED
 from utils.log import logger, terminal_progress
@@ -32,6 +33,7 @@ class Router(nn.Module):
         experts = experts.to(gate.device)
         self.register_buffer("experts", experts)
         self.register_buffer("error", torch.zeros((), device=gate.device))
+        self.token_weights: Iterator[torch.Tensor] = iter(())
 
         # Start each expert at the mean of its neurons' gate weights.
         routed = experts != SHARED_EXPERT
@@ -65,7 +67,8 @@ class Router(nn.Module):
             loss = squared_error / target.square().sum(-1).clamp_min(1e-12)
             if self.training:
                 # Release this layer's graph before replaying the next layer.
-                loss.mean().backward()
+                # Dividing by the batch's total weight would cancel it in batches of one role.
+                (next(self.token_weights).to(loss.device) * loss).mean().backward()
         self.error += loss.detach().sqrt().sum()
         return output.detach()
 
@@ -102,14 +105,16 @@ def train_routers(
     steps = config.router_epochs * sum(math.ceil(len(tokens) / BATCH_SIZE) for tokens in samples)
     schedule = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=steps)
     total = sum(map(len, samples))
-    conversations = samples.copy()
+    conversations = list(zip(samples, weigh_tokens(config=config, samples=samples), strict=True))
     rng = random.Random(SEED)  # noqa: S311
     with routed_layers(model=model, mlps=routers), terminal_progress() as progress:
         for epoch in range(1, config.router_epochs + 1):
             rng.shuffle(conversations)
             description = f"router epoch {epoch}/{config.router_epochs}"
             bar = progress.add_task(description, total=total)
-            for tokens in conversations:
+            for tokens, weights in conversations:
+                for router in routers:
+                    router.token_weights = iter(weights.split(BATCH_SIZE))
                 for chunk in replay(model=model, tokens=tokens, chunk_size=BATCH_SIZE):
                     optimizer.step()
                     optimizer.zero_grad()
