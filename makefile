@@ -43,4 +43,7 @@ clean:
 	docker network ls -q --filter '$(SANDBOX)' | xargs -r docker network rm
 	docker volume ls -q --filter '$(SANDBOX)' | xargs -r docker volume rm
 	-docker images --format '{{.Repository}}:{{.Tag}}' $(foreach ref,$(TASK_IMAGES),--filter 'reference=$(ref)') | xargs -r docker rmi
+	# Reference filters miss untagged images, so match their compose project or digest instead.
+	-docker images -aq --filter dangling=true | sort -u | xargs -r docker image inspect --format '{{.Id}} {{json .}}' | awk '/"com.docker.compose.project":"inspect-|"swerebenchv2\//{print $$1}' | xargs -r docker rmi -f
 	docker images -q --filter 'label=$(LABEL)' | xargs -r docker rmi -f
+	docker image prune -f --filter 'label=$(LABEL)'
