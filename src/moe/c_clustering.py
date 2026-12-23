@@ -15,6 +15,17 @@ def find_experts(*, grams: Iterable[torch.Tensor], config: MoeConfig) -> torch.T
     return torch.stack([_cluster_layer(gram=gram, config=config).cpu() for gram in grams])
 
 
+def shuffle_experts(*, experts: torch.Tensor) -> torch.Tensor:
+    """Regroup each layer's routed neurons at random and keep its shared expert."""
+    generator = torch.Generator().manual_seed(SEED)
+    shuffled = experts.clone()
+    for assignments in shuffled:
+        routed = assignments[assignments != SHARED_EXPERT]
+        order = torch.randperm(len(routed), generator=generator)
+        assignments[assignments != SHARED_EXPERT] = routed[order]
+    return shuffled
+
+
 def _cluster_layer(*, gram: torch.Tensor, config: MoeConfig) -> torch.Tensor:
     routed_neurons = config.experts * config.expert_width
     if routed_neurons > len(gram):

@@ -4,9 +4,9 @@ import torch
 
 from moe.a_calibration import Calibration
 from moe.b_replay import compute_layer_grams
-from moe.c_clustering import find_experts
+from moe.c_clustering import find_experts, shuffle_experts
 from moe.d_router import create_routers, train_routers
-from moe.error import Evaluator
+from moe.error import Evaluator, create_perfect_routers
 from moe.utils import STAGE_RESULTS, SampleSplit, Stage, load_model, load_samples, reuse_results
 from shared import MoeConfig, load_config
 
@@ -32,8 +32,13 @@ def main() -> None:
         grams = compute_layer_grams(model=model, samples=train, config=config)
         experts = find_experts(grams=grams, config=config)
         torch.save(experts.short(), experts_path)
-    evaluator = Evaluator(model=model, experts=experts, samples=test, config=config)
-    evaluator.measure()
+    evaluator = Evaluator(model=model, samples=test, config=config)
+    for name, groups in (
+        ("Random experts", shuffle_experts(experts=experts)),
+        ("Perfect router", experts),
+    ):
+        perfect = create_perfect_routers(model=model, experts=groups, config=config)
+        evaluator.measure(name=name, routers=perfect)
 
     routers = create_routers(model=model, experts=experts, config=config)
     weights = torch.nn.ParameterList(router.weight for router in routers)
@@ -43,7 +48,7 @@ def main() -> None:
     else:
         train_routers(model=model, routers=routers, samples=samples, config=config)
         torch.save(weights.state_dict(), routers_path)
-    evaluator.measure(routers=routers)
+    evaluator.measure(name="Learned router", routers=routers)
 
 
 if __name__ == "__main__":

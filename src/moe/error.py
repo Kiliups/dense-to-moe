@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from statistics import fmean
 
 import torch
@@ -55,24 +56,27 @@ class PerfectRouter(torch.nn.Module):
         return chosen.bool()
 
 
+def create_perfect_routers(
+    *, model: PreTrainedModel, experts: torch.Tensor, config: MoeConfig
+) -> list[PerfectRouter]:
+    return [
+        PerfectRouter(
+            mlp=layer.mlp,
+            experts=assignments.to(layer.mlp.down_proj.weight.device),
+            config=config,
+        )
+        for layer, assignments in zip(model.model.layers, experts, strict=True)
+    ]
+
+
 class Evaluator:
     @torch.inference_mode()
     def __init__(
-        self,
-        *,
-        model: PreTrainedModel,
-        experts: torch.Tensor,
-        samples: list[list[int]],
-        config: MoeConfig,
+        self, *, model: PreTrainedModel, samples: list[list[int]], config: MoeConfig
     ) -> None:
         self.model = model
         self.samples = samples
         self.total = sum(map(len, samples))
-        self.config = config
-        self.layers = [
-            (layer.mlp, assignments.to(layer.mlp.down_proj.weight.device))
-            for layer, assignments in zip(model.model.layers, experts, strict=True)
-        ]
         self.assistant = torch.cat(
             [written[1:] for written in mark_assistant_tokens(config=config, samples=samples)]
         )
@@ -82,20 +86,11 @@ class Evaluator:
         self.results: dict[str, dict[str, str]] = {}
 
     @torch.inference_mode()
-    def measure(self, *, routers: list[Router] | None = None) -> None:
-        if routers is None:
-            name = "Perfect router"
-            mlps = [
-                PerfectRouter(mlp=mlp, experts=experts, config=self.config)
-                for mlp, experts in self.layers
-            ]
-        else:
-            name = "Learned router"
-            mlps = routers
-            for router in routers:
-                router.eval()
-                router.error.zero_()
-        with routed_layers(model=self.model, mlps=mlps):
+    def measure(self, *, name: str, routers: Sequence[Router | PerfectRouter]) -> None:
+        for router in routers:
+            router.eval()
+            router.error.zero_()
+        with routed_layers(model=self.model, mlps=routers):
             moe = _hidden_states(model=self.model, samples=self.samples, description=name)
 
         errors = torch.cat(
@@ -104,10 +99,10 @@ class Evaluator:
                 for tokens, reference, output in zip(self.samples, self.dense, moe, strict=True)
             ]
         )
-        layers = [mlp.error.item() / self.total for mlp in mlps]
+        layers = [router.error.item() / self.total for router in routers]
         metrics = {f"Layer {index}": f"{error:.1%}" for index, error in enumerate(layers)}
         metrics["Mean layer error"] = f"{fmean(layers):.1%}"
-        for label, rows in (("all tokens", errors), ("assistant tokens", errors[self.assistant])):
+        for label, rows in (("all", errors), ("assistant", errors[self.assistant])):
             kl, ce_error = rows.mean(dim=0).tolist()
             metrics[f"KL divergence ({label})"] = f"{kl:.4f}"
             metrics[f"CE change ({label})"] = f"{ce_error:.4f}"
