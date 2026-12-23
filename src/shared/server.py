@@ -10,7 +10,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from urllib.request import urlopen
 
-from shared.config import GPU, Config
+from shared.config import Config
 from utils.log import logger, open_log
 
 MODEL_NAME = "qwen3.8-27b"
@@ -19,35 +19,6 @@ BASE_URL = f"http://localhost:{PORT}/v1"
 POLL_SECONDS = 5
 STARTUP_SECONDS = 1 * 60 * 60
 STOP_SECONDS = 30
-
-V100_ARGS = [
-    # The V100 has no BF16.
-    "--dtype",
-    "half",
-    "--attention-backend",
-    "FLASH_ATTN_V100",
-    "--max-num-batched-tokens",
-    "4096",
-    "--gpu-memory-utilization",
-    "0.9",
-    "--mixed-prefill-step-latency-ms",
-    "0",
-    "--block-size",
-    "2048",
-    "--mamba-block-size",
-    "2048",
-    "--mamba-cache-mode",
-    "align",
-    "--enable-prefix-caching",
-    "--partial-prefix-cache",
-    "--prefix-cache-retention-interval",
-    "8192",
-    "--limit-mm-per-prompt",
-    json.dumps({"image": 0, "video": 0}),
-    # INT4 checkpoints need this opt-in kernel, because the default one requires a newer GPU.
-    "--kernel-config",
-    json.dumps({"layer_execution": {"compressed_tensors_turbomind": True}}),
-]
 
 DEFAULT_ARGS = [
     "--dtype",
@@ -129,7 +100,7 @@ def _build_command(*, config: Config) -> list[str]:
         "--trust-remote-code",
         "--language-model-only",
     ]
-    command += V100_ARGS if config.gpu is GPU.V100 else DEFAULT_ARGS
+    command += DEFAULT_ARGS
     if config.tensor_parallel > 1:
         # Splitting a 192-neuron expert across four GPUs would cut its 64-neuron scale groups.
         model = json.loads((Path(config.model) / "config.json").read_text())
@@ -142,8 +113,5 @@ def _build_command(*, config: Config) -> list[str]:
             "num_speculative_tokens": config.draft,
             "kv_cache_dtype": config.kv,
         }
-        if config.gpu is GPU.V100:
-            # The drafter's CUDA graphs would take the memory that its full-context KV cache needs.
-            speculative["enforce_eager"] = True
         command += ["--speculative-config", json.dumps(speculative)]
     return command

@@ -1,5 +1,5 @@
 -include .env
-export GPU ?= $(shell nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -1 | grep -oiE 'v100|a100|h100' | tr A-Z a-z)
+export GPU ?= $(shell nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -1 | grep -oiE 'a100|h100' | tr A-Z a-z)
 export STORAGE_DIR := $(abspath $(or $(STORAGE_DIR),.))
 export CACHE_DIR := $(abspath $(or $(CACHE_DIR),.cache))
 export APP_UID := $(shell id -u)
@@ -18,7 +18,7 @@ SERVER := $(word 2,$(MAKECMDGOALS))
 REMOTE_DIR := $(word 3,$(MAKECMDGOALS))
 $(foreach arg,$(SERVER) $(REMOTE_DIR),$(eval $(arg):;@:))
 else ifeq ($(GPU),)
-$(error No supported GPU detected; set GPU=v100, GPU=a100 or GPU=h100)
+$(error No supported GPU detected; set GPU=a100 or GPU=h100)
 endif
 
 .PHONY: run benchmark moe logs clean

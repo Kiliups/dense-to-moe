@@ -4,10 +4,6 @@ context = 163840
 kv = "fp8_e4m3"
 min_p = 0.0
 
-[v100]
-parallel = 2
-agent_parallel = 2
-
 [h100]
 parallel = 20
 agent_parallel = 14

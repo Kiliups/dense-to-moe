@@ -3,8 +3,6 @@ services:
     image: dense-to-moe:${GPU:?use make}
     build:
       context: .
-      args:
-        GPU: ${GPU}
       labels:
         - project=dense-to-moe
     labels:

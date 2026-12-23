@@ -1,16 +1,4 @@
-ARG GPU
-
-FROM nvidia/cuda:13.4.1-devel-ubuntu24.04 AS sm80
-ENV COMPUTE_CAPABILITY=sm80
-
-FROM sm80 AS h100
-FROM sm80 AS a100
-
-# The V100 (sm_70) runs the 1Cat vLLM fork, whose wheel is built for CUDA 12.8.
-FROM nvidia/cuda:12.8.1-devel-ubuntu24.04 AS v100
-ENV COMPUTE_CAPABILITY=sm70
-
-FROM ${GPU}
+FROM nvidia/cuda:13.4.1-devel-ubuntu24.04
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -31,7 +19,7 @@ ENV UV_LINK_MODE=copy
 # The container's user cannot write bytecode, so without this every start recompiles vLLM.
 ENV UV_COMPILE_BYTECODE=1
 RUN --mount=type=cache,target=/home/app/.cache/uv \
-    uv sync --locked --no-dev --extra "$COMPUTE_CAPABILITY"
+    uv sync --locked --no-dev --extra sm80
 COPY config config
 COPY src src
 

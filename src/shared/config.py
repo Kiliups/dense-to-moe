@@ -18,7 +18,6 @@ RUN_STARTED = f"{datetime.now(UTC):%Y-%m-%dT%H-%M-%S}"
 
 
 class GPU(Enum):
-    V100 = "v100"
     H100 = "h100"
     A100 = "a100"
 
