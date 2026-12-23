@@ -102,7 +102,7 @@ def _build_command(*, config: Config) -> list[str]:
     ]
     command += DEFAULT_ARGS
     if config.tensor_parallel > 1:
-        # Splitting a 192-neuron expert across four GPUs would cut its 64-neuron scale groups.
+        # Splitting an expert across four GPUs would cut its 64-neuron scale groups.
         model = json.loads((Path(config.model) / "config.json").read_text())
         if model.get("model_type") == "qwen3_5_moe":
             command.append("--enable-expert-parallel")

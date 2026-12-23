@@ -3,7 +3,7 @@ from argparse import ArgumentParser
 import torch
 
 from moe.a_calibration import Calibration
-from moe.b_replay import compute_layer_grams
+from moe.b_replay import measure_neurons
 from moe.c_clustering import find_experts, shuffle_experts
 from moe.d_router import create_routers, train_routers
 from moe.error import Evaluator, create_perfect_routers
@@ -29,8 +29,8 @@ def main() -> None:
     if experts_path.exists():
         experts = torch.load(experts_path).long()
     else:
-        grams = compute_layer_grams(model=model, samples=train, config=config)
-        experts = find_experts(grams=grams, config=config)
+        grams, strengths = measure_neurons(model=model, samples=train, config=config)
+        experts = find_experts(grams=grams, strengths=strengths, config=config)
         del grams  # about 78 GB of CPU memory
         torch.save(experts.short(), experts_path)
     evaluator = Evaluator(model=model, samples=test, config=config)

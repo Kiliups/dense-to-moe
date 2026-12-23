@@ -27,6 +27,8 @@ class ContributionGram:
     def __init__(self, *, projection: torch.nn.Linear) -> None:
         width = projection.in_features
         self.gram = projection.weight.new_zeros(width, width, dtype=torch.float32)
+        self.weight_norms = projection.weight.float().norm(dim=0)
+        self.strengths = torch.zeros_like(self.weight_norms)
         self.token_weights: Iterator[torch.Tensor] = iter(())
         self.hook = projection.register_forward_hook(self.record)
 
@@ -38,6 +40,9 @@ class ContributionGram:
         direction = normalize(output[0].float(), dim=-1).to(activations.dtype)
         contributions = activations.float() * (direction @ projection.weight).float()
         weights = next(self.token_weights).to(contributions.device)
+        # Without squaring, neurons that matter on many tokens outrank those with a few peaks.
+        strengths = activations.float().abs() * self.weight_norms
+        self.strengths += weights @ (strengths / output[0].float().norm(dim=-1, keepdim=True))
         weighted = contributions * weights[:, None]
         torch.backends.cuda.matmul.allow_tf32 = True
         # The matrix is symmetric, so compute only the blocks on and above the diagonal.
@@ -52,9 +57,9 @@ class ContributionGram:
 
 
 @torch.inference_mode()
-def compute_layer_grams(
+def measure_neurons(
     *, model: PreTrainedModel, samples: list[list[int]], config: MoeConfig
-) -> list[torch.Tensor]:
+) -> tuple[list[torch.Tensor], list[torch.Tensor]]:
     decoder = model.model
     device = decoder.device
     layers, layer_types, norm = decoder.layers, decoder.config.layer_types, decoder.norm
@@ -72,7 +77,7 @@ def compute_layer_grams(
         for tokens in samples
     ]
     token_weights = weigh_tokens(config=config, samples=samples)
-    grams = []
+    grams, strengths = [], []
 
     with terminal_progress() as progress:
         bar = progress.add_task("replaying", total=len(layers) * sum(map(len, samples)))
@@ -96,10 +101,11 @@ def compute_layer_grams(
                     chunks[position] = output.last_hidden_state.cpu()
                     progress.advance(bar, len(recorders) * chunk.shape[1])
             grams += [recorder.finish() for recorder in recorders]
+            strengths += [recorder.strengths.cpu() for recorder in recorders]
             del recorder, recorders  # free the GPU memory before the next pass
 
     for index, attention in enumerate(attentions):
         attention.layer_idx = index
     decoder.layers, decoder.config.layer_types, decoder.norm = layers, layer_types, norm
     logger.info("replayed all %d layers", len(layers))
-    return grams
+    return grams, strengths

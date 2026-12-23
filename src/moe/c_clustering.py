@@ -9,11 +9,15 @@ SHARED_EXPERT = -1
 MINIMUM_GAIN = 1e-9
 
 
-def find_experts(*, grams: list[torch.Tensor], config: MoeConfig) -> torch.Tensor:
+def find_experts(
+    *, grams: list[torch.Tensor], strengths: list[torch.Tensor], config: MoeConfig
+) -> torch.Tensor:
     with terminal_progress() as progress:
         experts = [
-            _cluster_layer(gram=gram.cuda(), config=config).cpu()
-            for gram in progress.track(grams, description="clustering")
+            _cluster_layer(gram=gram.cuda(), strengths=strength.cuda(), config=config).cpu()
+            for gram, strength in zip(
+                progress.track(grams, description="clustering"), strengths, strict=True
+            )
         ]
     logger.info("clustered all %d layers", len(grams))
     return torch.stack(experts)
@@ -30,12 +34,14 @@ def shuffle_experts(*, experts: torch.Tensor) -> torch.Tensor:
     return shuffled
 
 
-def _cluster_layer(*, gram: torch.Tensor, config: MoeConfig) -> torch.Tensor:
+def _cluster_layer(
+    *, gram: torch.Tensor, strengths: torch.Tensor, config: MoeConfig
+) -> torch.Tensor:
     routed_neurons = config.experts * config.expert_width
     if routed_neurons > len(gram):
         raise ValueError(f"The experts need more than the layer's {len(gram)} neurons")
 
-    weakest = gram.diagonal().argsort()[:routed_neurons]
+    weakest = strengths.argsort()[:routed_neurons]
     similarity = gram[weakest][:, weakest].double()
     similarity = (similarity + similarity.T) / similarity.trace()
     experts = _start_experts(similarity=similarity, config=config)
