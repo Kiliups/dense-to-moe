@@ -1,4 +1,5 @@
 import json
+import os
 import random
 import subprocess
 from enum import Enum, StrEnum
@@ -55,6 +56,7 @@ def _calibration_succeeded(*, run: Path) -> bool:
 
 
 def load_model(*, config: MoeConfig) -> PreTrainedModel:
+    os.environ["PYTORCH_ALLOC_CONF"] = "expandable_segments:True"
     # cuDNN attention allocates memory outside PyTorch's allocator as the cache grows.
     torch.backends.cuda.enable_cudnn_sdp(False)  # noqa: FBT003
     return AutoModelForCausalLM.from_pretrained(

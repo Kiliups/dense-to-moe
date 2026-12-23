@@ -9,6 +9,8 @@ from shared import MoeConfig
 from utils.log import logger, terminal_progress
 
 CHUNK = 2048
+LAYERS_PER_PASS = 8  # each layer's similarity matrix takes 1.2 GB of GPU memory
+NEURONS_PER_BLOCK = 2048
 
 
 def replay(
@@ -26,6 +28,7 @@ class ContributionGram:
         width = projection.in_features
         self.gram = projection.weight.new_zeros(width, width, dtype=torch.float32)
         self.token_weights: Iterator[torch.Tensor] = iter(())
+        self.hook = projection.register_forward_hook(self.record)
 
     def record(  # noqa: PLR0917
         self, projection: torch.nn.Linear, inputs: tuple[torch.Tensor], output: torch.Tensor
@@ -35,9 +38,17 @@ class ContributionGram:
         direction = normalize(output[0].float(), dim=-1).to(activations.dtype)
         contributions = activations.float() * (direction @ projection.weight).float()
         weights = next(self.token_weights).to(contributions.device)
+        weighted = contributions * weights[:, None]
         torch.backends.cuda.matmul.allow_tf32 = True
-        self.gram.addmm_(contributions.T, contributions * weights[:, None])
+        # The matrix is symmetric, so compute only the blocks on and above the diagonal.
+        for start in range(0, len(self.gram), NEURONS_PER_BLOCK):
+            rows = slice(start, start + NEURONS_PER_BLOCK)
+            self.gram[rows, start:].addmm_(contributions[:, rows].T, weighted[:, start:])
         torch.backends.cuda.matmul.allow_tf32 = False
+
+    def finish(self) -> torch.Tensor:
+        self.hook.remove()
+        return (self.gram.triu() + self.gram.triu(diagonal=1).T).cpu()
 
 
 @torch.inference_mode()
@@ -47,6 +58,10 @@ def compute_layer_grams(
     decoder = model.model
     device = decoder.device
     layers, layer_types, norm = decoder.layers, decoder.config.layer_types, decoder.norm
+    attentions = [getattr(layer, "linear_attn", None) or layer.self_attn for layer in layers]
+    # Each pass has its own cache, so its layers count from zero.
+    for index, attention in enumerate(attentions):
+        attention.layer_idx = index % LAYERS_PER_PASS
     # The next layer needs the unnormalized residual stream.
     decoder.norm = torch.nn.Identity()
     conversations = [
@@ -61,29 +76,30 @@ def compute_layer_grams(
 
     with terminal_progress() as progress:
         bar = progress.add_task("replaying", total=len(layers) * sum(map(len, samples)))
-        for index, layer in enumerate(layers):
-            decoder.layers = torch.nn.ModuleList([layer])
+        for start in range(0, len(layers), LAYERS_PER_PASS):
+            stop = min(start + LAYERS_PER_PASS, len(layers))
+            decoder.layers = layers[start:stop]
             # Mask construction requires a full attention entry even for linear attention.
-            decoder.config.layer_types = [layer_types[index], "full_attention"]
-            attention = getattr(layer, "linear_attn", None) or layer.self_attn
-            attention.layer_idx = 0
+            decoder.config.layer_types = [*layer_types[start:stop], "full_attention"]
+            recorders = [
+                ContributionGram(projection=layer.mlp.down_proj) for layer in decoder.layers
+            ]
+            progress.update(bar, description=f"replaying layers {start + 1}-{stop}/{len(layers)}")
+            for chunks, weights in zip(conversations, token_weights, strict=True):
+                for recorder in recorders:
+                    recorder.token_weights = iter(weights.split(CHUNK))
+                cache = DynamicCache(config=decoder.config)
+                for position, chunk in enumerate(chunks):
+                    output = decoder(
+                        inputs_embeds=chunk.to(device), past_key_values=cache, use_cache=True
+                    )
+                    chunks[position] = output.last_hidden_state.cpu()
+                    progress.advance(bar, len(recorders) * chunk.shape[1])
+            grams += [recorder.finish() for recorder in recorders]
+            del recorder, recorders  # free the GPU memory before the next pass
 
-            projection = layer.mlp.down_proj
-            contributions = ContributionGram(projection=projection)
-            progress.update(bar, description=f"replaying layer {index + 1}/{len(layers)}")
-            with projection.register_forward_hook(contributions.record):
-                for chunks, weights in zip(conversations, token_weights, strict=True):
-                    contributions.token_weights = iter(weights.split(CHUNK))
-                    cache = DynamicCache(config=decoder.config)
-                    for position, chunk in enumerate(chunks):
-                        output = decoder(
-                            inputs_embeds=chunk.to(device), past_key_values=cache, use_cache=True
-                        )
-                        chunks[position] = output.last_hidden_state.cpu()
-                        progress.advance(bar, chunk.shape[1])
-            attention.layer_idx = index
-            grams.append(contributions.gram.cpu())
-
+    for index, attention in enumerate(attentions):
+        attention.layer_idx = index
     decoder.layers, decoder.config.layer_types, decoder.norm = layers, layer_types, norm
     logger.info("replayed all %d layers", len(layers))
     return grams
