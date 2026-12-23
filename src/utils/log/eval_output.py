@@ -7,7 +7,6 @@ from typing import Any
 
 from inspect_ai._display.plain import display as plain_display
 from inspect_ai.log import EvalLog, EvalResults
-from inspect_ai.util import ExecResult
 from inspect_ai.util._sandbox.docker import docker as inspect_docker
 from rich.console import Console
 from rich.table import Table
@@ -16,8 +15,7 @@ from utils.log.logger import LOG_TIME_FORMAT, logger
 
 
 def tidy_inspect_output() -> None:
-    for name in ("compose_build", "compose_pull"):
-        setattr(inspect_docker, name, _quiet(compose=getattr(inspect_docker, name)))
+    inspect_docker.compose_pull = _quiet(compose=inspect_docker.compose_pull)
     inspect_docker.print = lambda *_: None  # pyright: ignore[reportAttributeAccessIssue]
     plain_display.print = lambda message: print(  # noqa: T201  # pyright: ignore[reportAttributeAccessIssue]
         f"{time.strftime(LOG_TIME_FORMAT)} {message}"
@@ -53,7 +51,7 @@ def _quiet(*, compose: Callable[..., Any]) -> Callable[..., Any]:
     async def run(*args: Any) -> Any:  # noqa: ANN401
         name = args[-1].name.removeprefix("inspect-")
         result = await compose(*args, capture_output=True)
-        if isinstance(result, ExecResult) and not result.success:
+        if not result.success:
             logger.error("docker compose for %s failed:\n%s", name, result.stderr)
         return result
 

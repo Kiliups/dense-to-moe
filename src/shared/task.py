@@ -133,6 +133,7 @@ class TaskRunner[C: TaskConfig](ABC):
                     max_samples=config.parallel,
                     max_connections=config.parallel,
                     max_sandboxes=config.parallel,
+                    sandbox_prebuilt=True,
                     log_dir=str(config.log / "inspect"),
                     display="plain",
                     **(self._eval_args or {}),
