@@ -4,13 +4,14 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 
 import torch
+from rich.progress import Progress
 from torch import nn
 from torch.nn.functional import linear, pad
 from transformers import PreTrainedModel
 
 from moe.b_replay import replay
 from moe.c_clustering import SHARED_EXPERT
-from moe.utils import weigh_tokens
+from moe.utils import SampleSplit, weigh_tokens
 from shared import MoeConfig
 from utils import SEED
 from utils.log import logger, terminal_progress
@@ -97,16 +98,22 @@ def create_routers(
 
 @torch.no_grad()
 def train_routers(
-    *, model: PreTrainedModel, routers: list[Router], samples: list[list[int]], config: MoeConfig
+    *,
+    model: PreTrainedModel,
+    routers: list[Router],
+    samples: dict[SampleSplit, list[list[int]]],
+    config: MoeConfig,
 ) -> None:
     optimizer = torch.optim.AdamW(
         [router.weight for router in routers], lr=LEARNING_RATE, weight_decay=WEIGHT_DECAY
     )
-    steps = config.router_epochs * sum(math.ceil(len(tokens) / BATCH_SIZE) for tokens in samples)
+    train = samples[SampleSplit.TRAIN]
+    steps = config.router_epochs * sum(math.ceil(len(tokens) / BATCH_SIZE) for tokens in train)
     schedule = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=steps)
-    total = sum(map(len, samples))
-    conversations = list(zip(samples, weigh_tokens(config=config, samples=samples), strict=True))
+    total = sum(map(len, train))
+    conversations = list(zip(train, weigh_tokens(config=config, samples=train), strict=True))
     rng = random.Random(SEED)  # noqa: S311
+    best_error, best_epoch, best_weights = math.inf, 0, []
     with routed_layers(model=model, mlps=routers), terminal_progress() as progress:
         for epoch in range(1, config.router_epochs + 1):
             rng.shuffle(conversations)
@@ -120,7 +127,44 @@ def train_routers(
                     optimizer.zero_grad()
                     schedule.step()
                     progress.advance(bar, len(chunk))
-            error = sum(router.error.item() for router in routers) / (len(routers) * total)
-            logger.info("%s: mean layer error %.1f%%", description, 100 * error)
-            for router in routers:
-                router.error.zero_()
+            train_error = _mean_layer_error(routers=routers, tokens=total)
+            validation_error = _validate(
+                model=model,
+                routers=routers,
+                samples=samples[SampleSplit.VALIDATION],
+                progress=progress,
+            )
+            logger.info(
+                "%s: mean layer error %.1f%% in training, %.1f%% in validation",
+                description,
+                100 * train_error,
+                100 * validation_error,
+            )
+            if validation_error < best_error:
+                best_error, best_epoch = validation_error, epoch
+                best_weights = [router.weight.clone() for router in routers]
+    logger.info("keeping the routers of epoch %d", best_epoch)
+    for router, weight in zip(routers, best_weights, strict=True):
+        router.weight.copy_(weight)
+
+
+def _validate(
+    *, model: PreTrainedModel, routers: list[Router], samples: list[list[int]], progress: Progress
+) -> float:
+    for router in routers:
+        router.eval()
+    total = sum(map(len, samples))
+    bar = progress.add_task("router validation", total=total)
+    for tokens in samples:
+        for chunk in replay(model=model, tokens=tokens):
+            progress.advance(bar, len(chunk))
+    for router in routers:
+        router.train()
+    return _mean_layer_error(routers=routers, tokens=total)
+
+
+def _mean_layer_error(*, routers: list[Router], tokens: int) -> float:
+    error = sum(router.error.item() for router in routers) / (len(routers) * tokens)
+    for router in routers:
+        router.error.zero_()
+    return error

@@ -41,7 +41,7 @@ def main() -> None:
     if routers_path.exists():
         weights.load_state_dict(torch.load(routers_path, map_location="cpu"))
     else:
-        train_routers(model=model, routers=routers, samples=train, config=config)
+        train_routers(model=model, routers=routers, samples=samples, config=config)
         torch.save(weights.state_dict(), routers_path)
     evaluator.measure(routers=routers)
 
