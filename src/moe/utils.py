@@ -8,7 +8,7 @@ from typing import cast
 
 import torch
 from inspect_ai.log import EvalLogInfo, EvalSample, list_eval_logs, read_eval_log_samples
-from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedModel
+from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, PreTrainedModel
 
 from shared import MoeConfig
 from utils import SEED
@@ -53,6 +53,22 @@ def reuse_results(*, log: Path, stage: Stage) -> None:
 def _calibration_succeeded(*, run: Path) -> bool:
     results = json.loads((run / "results.json").read_text())
     return bool(results) and all(result["status"] == "success" for result in results)
+
+
+def log_active_parameters(*, config: MoeConfig) -> None:
+    with torch.device("meta"):
+        model = AutoModelForCausalLM.from_config(AutoConfig.from_pretrained(config.model))
+    total = model.num_parameters()
+    idle_neurons = (config.experts - config.active_experts) * config.expert_width
+    idle = sum(
+        idle_neurons * weight.numel() // layer.mlp.down_proj.in_features
+        for layer in model.model.layers
+        for weight in layer.mlp.parameters()
+    )
+    active = total - idle
+    logger.info(
+        "%.1fB of %.1fB parameters active (%.0f%%)", active / 1e9, total / 1e9, 100 * active / total
+    )
 
 
 def load_model(*, config: MoeConfig) -> PreTrainedModel:

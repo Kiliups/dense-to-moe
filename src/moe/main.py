@@ -7,7 +7,15 @@ from moe.b_replay import measure_neurons
 from moe.c_clustering import find_experts, shuffle_experts
 from moe.d_router import create_routers, train_routers
 from moe.error import Evaluator, create_perfect_routers
-from moe.utils import STAGE_RESULTS, SampleSplit, Stage, load_model, load_samples, reuse_results
+from moe.utils import (
+    STAGE_RESULTS,
+    SampleSplit,
+    Stage,
+    load_model,
+    load_samples,
+    log_active_parameters,
+    reuse_results,
+)
 from shared import MoeConfig, load_config
 
 
@@ -17,6 +25,7 @@ def main() -> None:
     resume: Stage | None = parser.parse_args().resume
 
     config = load_config(config=MoeConfig)
+    log_active_parameters(config=config)
     if resume:
         reuse_results(log=config.log, stage=resume)
     else:
