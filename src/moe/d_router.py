@@ -9,7 +9,7 @@ from torch import nn
 from torch.nn.functional import linear, pad
 from transformers import PreTrainedModel
 
-from moe.b_replay import replay
+from moe.b_replay import CHUNK, replay
 from moe.c_clustering import SHARED_EXPERT
 from moe.utils import SampleSplit, weigh_tokens
 from shared import MoeConfig
@@ -66,11 +66,13 @@ class Router(nn.Module):
             )
             squared_error = (output.float() - target).square().sum(-1)
             loss = squared_error / target.square().sum(-1).clamp_min(1e-12)
+            # The evaluator sets no token weights, so all of its tokens count the same.
+            token_weights = next(self.token_weights, torch.ones(())).to(loss.device)
             if self.training:
                 # Release this layer's graph before replaying the next layer.
                 # Dividing by the batch's total weight would cancel it in batches of one role.
-                (next(self.token_weights).to(loss.device) * loss).mean().backward()
-        self.error += loss.detach().sqrt().sum()
+                (token_weights * loss).mean().backward()
+        self.error += (token_weights * loss.detach().sqrt()).sum()
         return output.detach()
 
 
@@ -111,7 +113,10 @@ def train_routers(
     steps = config.router_epochs * sum(math.ceil(len(tokens) / BATCH_SIZE) for tokens in train)
     schedule = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=steps)
     total = sum(map(len, train))
-    conversations = list(zip(train, weigh_tokens(config=config, samples=train), strict=True))
+    conversations, validation = (
+        list(zip(split, weigh_tokens(config=config, samples=split), strict=True))
+        for split in (train, samples[SampleSplit.VALIDATION])
+    )
     rng = random.Random(SEED)  # noqa: S311
     best_error, best_epoch, best_weights = math.inf, 0, []
     with routed_layers(model=model, mlps=routers), terminal_progress() as progress:
@@ -127,15 +132,12 @@ def train_routers(
                     optimizer.zero_grad()
                     schedule.step()
                     progress.advance(bar, len(chunk))
-            train_error = _mean_layer_error(routers=routers, tokens=total)
+            train_error = _mean_layer_error(routers=routers, conversations=conversations)
             validation_error = _validate(
-                model=model,
-                routers=routers,
-                samples=samples[SampleSplit.VALIDATION],
-                progress=progress,
+                model=model, routers=routers, conversations=validation, progress=progress
             )
             logger.info(
-                "%s: mean layer error %.1f%% in training, %.1f%% in validation",
+                "%s: weighted mean layer error %.1f%% in training, %.1f%% in validation",
                 description,
                 100 * train_error,
                 100 * validation_error,
@@ -149,22 +151,31 @@ def train_routers(
 
 
 def _validate(
-    *, model: PreTrainedModel, routers: list[Router], samples: list[list[int]], progress: Progress
+    *,
+    model: PreTrainedModel,
+    routers: list[Router],
+    conversations: list[tuple[list[int], torch.Tensor]],
+    progress: Progress,
 ) -> float:
     for router in routers:
         router.eval()
-    total = sum(map(len, samples))
+    total = sum(len(tokens) for tokens, _ in conversations)
     bar = progress.add_task("router validation", total=total)
-    for tokens in samples:
+    for tokens, weights in conversations:
+        for router in routers:
+            router.token_weights = iter(weights.split(CHUNK))
         for chunk in replay(model=model, tokens=tokens):
             progress.advance(bar, len(chunk))
     for router in routers:
         router.train()
-    return _mean_layer_error(routers=routers, tokens=total)
+    return _mean_layer_error(routers=routers, conversations=conversations)
 
 
-def _mean_layer_error(*, routers: list[Router], tokens: int) -> float:
-    error = sum(router.error.item() for router in routers) / (len(routers) * tokens)
+def _mean_layer_error(
+    *, routers: list[Router], conversations: list[tuple[list[int], torch.Tensor]]
+) -> float:
+    total_weight = sum(weights.sum().item() for _, weights in conversations)
+    error = sum(router.error.item() for router in routers) / (len(routers) * total_weight)
     for router in routers:
         router.error.zero_()
     return error
