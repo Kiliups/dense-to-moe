@@ -67,13 +67,13 @@ class Router(nn.Module):
             )
             squared_error = (output.float() - target).square().sum(-1)
             loss = squared_error / target.square().sum(-1).clamp_min(1e-12)
-            # The evaluator sets no token weights, so all of its tokens count the same.
-            token_weights = next(self.token_weights, torch.ones(())).to(loss.device)
+            token_weights = next(self.token_weights).to(loss.device)
             if self.training:
                 # Release this layer's graph before replaying the next layer.
                 # Dividing by the batch's total weight would cancel it in batches of one role.
                 (token_weights * loss).mean().backward()
-        self.error += (token_weights * loss.detach().sqrt()).sum()
+        # The evaluator passes one column of weights per role to sum their errors separately.
+        self.error += loss.detach().sqrt()[0] @ token_weights
         return output.detach()
 
 

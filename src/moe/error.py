@@ -1,5 +1,4 @@
-from collections.abc import Sequence
-from statistics import fmean
+from collections.abc import Iterator, Sequence
 
 import torch
 from rich.console import Console
@@ -26,7 +25,8 @@ class PerfectRouter(torch.nn.Module):
         self.active_experts = config.active_experts
         routed_neurons = experts.argsort()[self.shared.sum() :]
         self.members = routed_neurons.view(config.experts, config.expert_width)
-        self.error = torch.zeros((), device=experts.device)
+        self.error = torch.zeros(2, device=experts.device)
+        self.token_weights: Iterator[torch.Tensor] = iter(())
 
     def forward(self, hidden: torch.Tensor) -> torch.Tensor:  # noqa: PLR0917
         projection = self.mlp.down_proj
@@ -41,7 +41,7 @@ class PerfectRouter(torch.nn.Module):
         chosen = self._choose_experts(overlaps=overlaps)
         moe = linear(activations * (chosen[:, self.experts] | self.shared), projection.weight)
         errors = (dense - moe).float().norm(dim=-1) / dense.float().norm(dim=-1)
-        self.error += errors.sum()
+        self.error += errors[0] @ next(self.token_weights).to(errors.device)
         return moe
 
     def _choose_experts(self, *, overlaps: torch.Tensor) -> torch.Tensor:
@@ -79,10 +79,14 @@ class Evaluator:
     ) -> None:
         self.model = model
         self.samples = samples
-        self.total = sum(map(len, samples))
-        self.assistant = torch.cat(
-            [written[1:] for written in mark_assistant_tokens(config=config, samples=samples)]
-        )
+        marks = mark_assistant_tokens(config=config, samples=samples)
+        self.assistant = torch.cat([written[1:] for written in marks])
+        # Each position predicts the next token. The last one predicts none and counts as other.
+        self.roles = [
+            torch.stack([chunk, ~chunk], dim=1).float()
+            for written in marks
+            for chunk in written.roll(-1).split(CHUNK)
+        ]
         count = self.assistant.sum().item()
         self.caption = f"{len(self.assistant):,} tokens including {count:,} assistant tokens"
         self.dense = _hidden_states(model=model, samples=samples, description="dense model")
@@ -92,7 +96,8 @@ class Evaluator:
     def measure(self, *, name: str, routers: Sequence[Router | PerfectRouter]) -> None:
         for router in routers:
             router.eval()
-            router.error.zero_()
+            router.error = torch.zeros(2, device=router.experts.device)
+            router.token_weights = iter(self.roles)
         with routed_layers(model=self.model, mlps=routers):
             moe = _hidden_states(model=self.model, samples=self.samples, description=name)
 
@@ -102,22 +107,30 @@ class Evaluator:
                 for tokens, reference, output in zip(self.samples, self.dense, moe, strict=True)
             ]
         )
-        layers = [router.error.item() / self.total for router in routers]
-        metrics = {f"Layer {index}": f"{error:.1%}" for index, error in enumerate(layers)}
-        metrics["Mean layer error"] = f"{fmean(layers):.1%}"
+        layers = torch.stack([router.error.cpu() for router in routers])
+        counts = torch.cat(self.roles).sum(dim=0)
+        metrics = {}
+        for index, (assistant, other) in enumerate((layers / counts).tolist()):
+            metrics[f"Layer {index} (assistant)"] = f"{assistant:.1%}"
+            metrics[f"Layer {index} (other)"] = f"{other:.1%}"
+        metrics["Mean layer (all)"] = f"{layers.sum(dim=1).mean() / counts.sum():.1%}"
+        assistant, other = (layers / counts).mean(dim=0).tolist()
+        metrics["Mean layer (assistant)"] = f"{assistant:.1%}"
+        metrics["Mean layer (other)"] = f"{other:.1%}"
         for label, rows in (("all", errors), ("assistant", errors[self.assistant])):
             kl, ce_error = rows.mean(dim=0).tolist()
             metrics[f"KL divergence ({label})"] = f"{kl:.4f}"
             metrics[f"CE change ({label})"] = f"{ce_error:.4f}"
         self.results[name] = metrics
 
-        table = Table("Metric", title="Error relative to the dense model", caption=self.caption)
+        table = Table(title="Error relative to the dense model", caption=self.caption)
+        table.add_column("Metric", no_wrap=True)
         for router_name in self.results:
             table.add_column(router_name, justify="right")
         for metric in metrics:
-            table.add_row(metric, *(result[metric] for result in self.results.values()))
-            if metric == "Mean layer error":
+            if metric in ("Mean layer (all)", "KL divergence (all)"):
                 table.add_section()
+            table.add_row(metric, *(result[metric] for result in self.results.values()))
         Console().print(table)
 
 
