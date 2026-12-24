@@ -1,11 +1,7 @@
-model = "Qwen/Qwen3.8-27B"
+model = "qwen-27b" # or qwen-9b, muse-30b
 context = 163840
 kv = "fp8_e4m3"
 min_p = 0.0
-
-experts = 208
-expert_width = 64
-active_experts = 12
 
 train_tokens = 4_194_304
 assistant_weight = 2.0
@@ -13,6 +9,28 @@ assistant_weight = 2.0
 router_epochs = 2
 layer_epochs = 2
 distill_epochs = 2
+
+[models.qwen-27b]
+model = "Qwen/Qwen3.8-27B"
+experts = 208
+expert_width = 64
+active_experts = 12
+draft = 3
+
+[models.qwen-9b]
+model = "Qwen/Qwen3.5-9B"
+experts = 172
+expert_width = 64
+active_experts = 10
+draft = 3
+
+[models.muse-30b]
+model = "meta-models/Muse-Glimmer-1.5-30B"
+experts = 204
+expert_width = 64
+active_experts = 12
+draft_model = "meta-models/Muse-Glimmer-1.5-30B-assistant"
+draft = 15
 
 [samples]
 swe_rebench = 16
@@ -28,10 +46,8 @@ deep_swe = 7
 [h100]
 parallel = 32
 agent_parallel = 8
-draft = 3
 
 [a100]
 tensor_parallel = 4
 parallel = 32
 agent_parallel = 32
-draft = 3

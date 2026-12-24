@@ -13,7 +13,6 @@ from urllib.request import urlopen
 from shared.config import Config
 from utils.log import logger, open_log
 
-MODEL_NAME = "qwen3.8-27b"
 PORT = 8000
 BASE_URL = f"http://localhost:{PORT}/v1"
 POLL_SECONDS = 5
@@ -77,7 +76,7 @@ def _build_command(*, config: Config) -> list[str]:
         "serve",
         config.model,
         "--served-model-name",
-        MODEL_NAME,
+        config.name,
         "--port",
         str(PORT),
         "--kv-cache-dtype",
@@ -93,10 +92,10 @@ def _build_command(*, config: Config) -> list[str]:
         "--tensor-parallel-size",
         str(config.tensor_parallel),
         "--reasoning-parser",
-        "qwen3",
+        config.architecture.reasoning_parser,
         "--enable-auto-tool-choice",
         "--tool-call-parser",
-        "qwen3_coder",
+        config.architecture.tool_parser,
         "--trust-remote-code",
         "--language-model-only",
     ]
@@ -113,5 +112,7 @@ def _build_command(*, config: Config) -> list[str]:
             "num_speculative_tokens": config.draft,
             "kv_cache_dtype": config.kv,
         }
+        if config.draft_model:
+            speculative |= {"method": "dflash", "model": config.draft_model}
         command += ["--speculative-config", json.dumps(speculative)]
     return command

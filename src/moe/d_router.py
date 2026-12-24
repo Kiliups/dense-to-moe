@@ -78,7 +78,7 @@ class Router(nn.Module):
 
 @contextmanager
 def routed_layers(*, model: PreTrainedModel, mlps: Sequence[nn.Module]) -> Iterator[None]:
-    layers = model.model.layers
+    layers = model.get_decoder().layers
     original = [layer.mlp for layer in layers]
     try:
         for layer, mlp in zip(layers, mlps, strict=True):
@@ -94,7 +94,7 @@ def create_routers(
 ) -> list[Router]:
     return [
         Router(mlp=layer.mlp, experts=assignments, config=config)
-        for layer, assignments in zip(model.model.layers, experts, strict=True)
+        for layer, assignments in zip(model.get_decoder().layers, experts, strict=True)
     ]
 
 

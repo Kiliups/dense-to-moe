@@ -9,7 +9,9 @@ from typing import Any
 
 from dotenv import load_dotenv
 from huggingface_hub import snapshot_download
+from transformers import AutoConfig
 
+from shared.architecture import ARCHITECTURES, Architecture
 from utils.log import log_to, logger, print_config
 
 ROOT = Path(__file__).parents[2]
@@ -27,13 +29,19 @@ class Config:
     log: Path
     data: Path
     gpu: GPU
+    name: str
     model: str
     tensor_parallel: int = 1
     context: int
     kv: str
     parallel: int
     draft: int | None = None
+    draft_model: str | None = None
     min_p: float = 0.0
+
+    @property
+    def architecture(self) -> Architecture:
+        return ARCHITECTURES[AutoConfig.from_pretrained(self.model).model_type]
 
 
 @dataclass(kw_only=True)
@@ -69,10 +77,13 @@ def load_config[T: Config](*, config: type[T], **overrides: Any) -> T:  # noqa: 
     if gpu.value not in values:
         raise ValueError(f"{name}.toml has no [{gpu.value}] settings")
     shared = {key: value for key, value in values.items() if key not in {g.value for g in GPU}}
+    if models := shared.pop("models", None):
+        shared |= models[shared["model"]]
     values = {**shared, **values[gpu.value], **overrides}
+    values["name"] = Path(values["model"]).name.lower()
     storage = ROOT / os.environ["STORAGE_DIR"]
     run = Path(name, gpu.value, RUN_STARTED)
-    log, data = storage / "logs" / run, storage / "data" / run
+    log, data = storage / "logs" / values["name"] / run, storage / "data" / run
     log.mkdir(parents=True, exist_ok=True)
     data.mkdir(parents=True, exist_ok=True)
     log_to(path=log / "console.log")

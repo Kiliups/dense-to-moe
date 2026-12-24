@@ -16,7 +16,7 @@ NEURONS_PER_BLOCK = 2048
 def replay(
     *, model: PreTrainedModel, tokens: list[int], chunk_size: int = CHUNK
 ) -> Iterator[torch.Tensor]:
-    decoder = model.model
+    decoder = model.get_decoder()
     cache = DynamicCache(config=decoder.config)
     for chunk in torch.tensor(tokens, device=decoder.device).split(chunk_size):
         output = decoder(input_ids=chunk[None], past_key_values=cache, use_cache=True)
@@ -60,7 +60,7 @@ class ContributionGram:
 def measure_neurons(
     *, model: PreTrainedModel, samples: list[list[int]], config: MoeConfig
 ) -> tuple[list[torch.Tensor], list[torch.Tensor]]:
-    decoder = model.model
+    decoder = model.get_decoder()
     device = decoder.device
     layers, layer_types, norm = decoder.layers, decoder.config.layer_types, decoder.norm
     attentions = [getattr(layer, "linear_attn", None) or layer.self_attn for layer in layers]

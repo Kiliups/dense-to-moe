@@ -27,7 +27,7 @@ from inspect_ai.util import ComposeBuild, ComposeConfig, time_limit
 from inspect_harbor._harbor.hub import HubClient
 
 from shared.config import Config, TaskConfig
-from shared.server import BASE_URL, MODEL_NAME, serve_model
+from shared.server import BASE_URL, serve_model
 from utils import SEED
 from utils.log import logger, report, terminal_progress, tidy_inspect_output
 
@@ -113,7 +113,7 @@ class TaskRunner[C: TaskConfig](ABC):
     def run(self) -> list[EvalLog]:
         if not self._prepared_tasks:
             raise RuntimeError("No tasks left to run; all of them failed to build")
-        model = f"vllm/{MODEL_NAME}"
+        model = f"vllm/{self._config.name}"
         set_model_info(model, ModelInfo(context_length=self._config.context))
         logs = []
         local_logs = Path.home() / ".cache" / "inspect-logs" / self._config.log.name

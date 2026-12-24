@@ -8,7 +8,7 @@ from typing import cast
 
 import torch
 from inspect_ai.log import EvalLogInfo, EvalSample, list_eval_logs, read_eval_log_samples
-from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, PreTrainedModel
+from transformers import AutoConfig, AutoTokenizer, PreTrainedModel
 
 from shared import MoeConfig
 from utils import SEED
@@ -57,12 +57,14 @@ def _calibration_succeeded(*, run: Path) -> bool:
 
 def log_active_parameters(*, config: MoeConfig) -> None:
     with torch.device("meta"):
-        model = AutoModelForCausalLM.from_config(AutoConfig.from_pretrained(config.model))
-    total = model.num_parameters()
+        hf_config = AutoConfig.from_pretrained(config.model)
+        model = config.architecture.auto_class.from_config(hf_config)
+    decoder = model.get_decoder()
+    total = decoder.num_parameters() + model.lm_head.weight.numel()  # without a vision tower
     idle_neurons = (config.experts - config.active_experts) * config.expert_width
     idle = sum(
         idle_neurons * weight.numel() // layer.mlp.down_proj.in_features
-        for layer in model.model.layers
+        for layer in decoder.layers
         for weight in layer.mlp.parameters()
     )
     active = total - idle
@@ -75,7 +77,7 @@ def load_model(*, config: MoeConfig) -> PreTrainedModel:
     os.environ["PYTORCH_ALLOC_CONF"] = "expandable_segments:True"
     # cuDNN attention allocates memory outside PyTorch's allocator as the cache grows.
     torch.backends.cuda.enable_cudnn_sdp(False)  # noqa: FBT003
-    return AutoModelForCausalLM.from_pretrained(
+    return config.architecture.auto_class.from_pretrained(
         config.model, dtype=torch.bfloat16, device_map="auto"
     ).eval()
 
@@ -98,8 +100,8 @@ def load_samples(*, config: MoeConfig, inspect_dir: Path) -> dict[SampleSplit, l
 
 def mark_assistant_tokens(*, config: MoeConfig, samples: list[list[int]]) -> list[torch.Tensor]:
     tokenizer = AutoTokenizer.from_pretrained(config.model)
-    header = tokenizer.encode("<|im_start|>assistant\n", add_special_tokens=False)
-    turn_end = tokenizer.convert_tokens_to_ids("<|im_end|>")
+    header = tokenizer.encode(config.architecture.assistant_start, add_special_tokens=False)
+    turn_end = tokenizer.convert_tokens_to_ids(config.architecture.assistant_end)
     marks = []
     for tokens in samples:
         written, writing = [], False

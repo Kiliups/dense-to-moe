@@ -36,15 +36,15 @@ make logs h100 /remote/storage       # copy a server's logs to ./logs
 make clean                           # remove the project's containers and images
 ```
 
-A resumed run hard links the results of the latest run that has them into its own log directory, so they take no extra space. It does not check whether the settings or the code changed. After such a change, resume from the last stage that it does not affect.
+A resumed run hard links the results of the same model's latest run that has them into its own log directory, so they take no extra space. It does not check whether the settings or the code changed. After such a change, resume from the last stage that it does not affect.
 
 The correction cache uses up to half of available host RAM.
 
-Settings live in `config/moe.toml` and `config/benchmark.toml`. Tables like `[h100]` override them per GPU. To benchmark a converted model, set `model = "h100/<run>"` in `config/benchmark.toml`.
+Settings live in `config/moe.toml` and `config/benchmark.toml`. Tables like `[h100]` override them per GPU. To convert another model, set `model` in `config/moe.toml` to the name of one of its `[models]` sections. To benchmark a converted model, set `model = "h100/<run>"` in `config/benchmark.toml`.
 
 ## Output
 
-Each run writes to `logs/moe/<gpu>/<run>` or `logs/benchmark/<gpu>/<run>` in the storage directory. You find the console and vLLM output there, the Inspect logs, the scores in `results.json` and the logit error after each conversion step in `moe.json`, for all tokens and for the assistant's tokens alone. The exported checkpoint goes to `data/moe/<gpu>/<run>/model`.
+Each run writes to `logs/<model>/moe/<gpu>/<run>` or `logs/<model>/benchmark/<gpu>/<run>` in the storage directory. You find the console and vLLM output there, the Inspect logs, the scores in `results.json` and the logit error after each conversion step in `moe.json`, for all tokens and for the assistant's tokens alone. The exported checkpoint goes to `data/moe/<gpu>/<run>/model`.
 
 ## Development
 

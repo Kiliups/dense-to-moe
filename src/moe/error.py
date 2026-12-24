@@ -68,7 +68,7 @@ def create_perfect_routers(
             experts=assignments.to(layer.mlp.down_proj.weight.device),
             config=config,
         )
-        for layer, assignments in zip(model.model.layers, experts, strict=True)
+        for layer, assignments in zip(model.get_decoder().layers, experts, strict=True)
     ]
 
 
@@ -136,6 +136,14 @@ def _hidden_states(
     return hidden_states
 
 
+def _logits(*, model: PreTrainedModel, hidden: torch.Tensor) -> torch.Tensor:
+    logits = model.lm_head(hidden).float()
+    config = model.get_decoder().config
+    if cap := getattr(config, "final_logit_softcapping", None):  # Muse Glimmer
+        logits = cap * torch.tanh(logits * config.output_multiplier / cap)
+    return logits
+
+
 def _token_errors(
     *, model: PreTrainedModel, tokens: list[int], dense: torch.Tensor, moe: torch.Tensor
 ) -> torch.Tensor:
@@ -148,8 +156,8 @@ def _token_errors(
     )
     errors = []
     for dense_chunk, moe_chunk, next_tokens in chunks:
-        dense_log = model.lm_head(dense_chunk).float().log_softmax(dim=-1)
-        moe_log = model.lm_head(moe_chunk).float().log_softmax(dim=-1)
+        dense_log = _logits(model=model, hidden=dense_chunk).log_softmax(dim=-1)
+        moe_log = _logits(model=model, hidden=moe_chunk).log_softmax(dim=-1)
         kl = kl_div(moe_log, dense_log, reduction="none", log_target=True).sum(dim=-1)
         dense_ce = nll_loss(dense_log, next_tokens, reduction="none")
         moe_ce = nll_loss(moe_log, next_tokens, reduction="none")
