@@ -1,4 +1,6 @@
+import time
 from argparse import ArgumentParser
+from datetime import timedelta
 
 import torch
 
@@ -17,9 +19,11 @@ from moe.utils import (
     reuse_results,
 )
 from shared import MoeConfig, load_config
+from utils.log import logger
 
 
 def main() -> None:
+    started = time.monotonic()
     parser = ArgumentParser()
     parser.add_argument("--resume", type=Stage, choices=list(Stage), help="last stage to reuse")
     resume: Stage | None = parser.parse_args().resume
@@ -59,6 +63,7 @@ def main() -> None:
         train_routers(model=model, routers=routers, samples=samples, config=config)
         torch.save(weights.state_dict(), routers_path)
     evaluator.measure(name="Learned router", routers=routers)
+    logger.info("total time: %s", timedelta(seconds=round(time.monotonic() - started)))
 
 
 if __name__ == "__main__":
