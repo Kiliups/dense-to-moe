@@ -1,4 +1,4 @@
-model = "qwen-27b" # or qwen-9b, muse-30b
+model = "qwen-9b" # or qwen-9b, muse-30b
 context = 163840
 kv = "fp8_e4m3"
 min_p = 0.0
