@@ -3,14 +3,14 @@ context = 163840
 kv = "fp8_e4m3"
 min_p = 0.0
 
-experts = 104
-expert_width = 128
-active_experts = 6
+experts = 208
+expert_width = 64
+active_experts = 12
 
 train_tokens = 4_194_304
 assistant_weight = 2.0
 
-router_epochs = 1
+router_epochs = 2
 layer_epochs = 2
 distill_epochs = 2
 
