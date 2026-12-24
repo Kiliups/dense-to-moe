@@ -5,11 +5,11 @@ description = "Pipeline for converting dense LLMs to MOEs"
 requires-python = "==3.12.*"
 dependencies = [
     "accelerate>=1.16.0",
-    "huggingface-hub>=1.0.0",
-    "inspect-ai>=0.3.287",
-    "inspect-evals>=0.27.0",
-    "inspect-harbor>=1.0.0",
-    "openai>=2.0.0",
+    "huggingface-hub>=2.8.0",
+    "inspect-ai>=0.3.298",
+    "inspect-evals>=0.30.0",
+    "inspect-harbor>=1.0.1",
+    "openai>=3.76.1",
     "python-dotenv>=1.2.4",
     "rich>=15.0.0",
     "scikit-learn>=1.10.0",
@@ -17,16 +17,16 @@ dependencies = [
 
 [project.optional-dependencies]
 sm80 = [
-    "vllm>=0.33.0",
+    "vllm>=0.35.0",
     "causal-conv1d==1.7.0",
-    "flash-linear-attention>=0.6.0",
+    "flash-linear-attention>=0.6.2",
 ]
 
 [dependency-groups]
 dev = [
-    "ruff>=0.17.3",
+    "ruff>=0.17.8",
     "torch",
-    "transformers",
+    "transformers>=5.25.1",
 ]
 
 # causal-conv1d has no wheel for our torch, so it compiles against the runtime torch.

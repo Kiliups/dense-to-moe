@@ -19,7 +19,7 @@ def replay(
     decoder = model.get_decoder()
     cache = DynamicCache(config=decoder.config)
     for chunk in torch.tensor(tokens, device=decoder.device).split(chunk_size):
-        output = decoder(input_ids=chunk[None], past_key_values=cache, use_cache=True)
+        output = decoder(input_ids=chunk[None], cache=cache, use_cache=True)
         yield output.last_hidden_state[0]
 
 
@@ -95,9 +95,7 @@ def measure_neurons(
                     recorder.token_weights = iter(weights.split(CHUNK))
                 cache = DynamicCache(config=decoder.config)
                 for position, chunk in enumerate(chunks):
-                    output = decoder(
-                        inputs_embeds=chunk.to(device), past_key_values=cache, use_cache=True
-                    )
+                    output = decoder(inputs_embeds=chunk.to(device), cache=cache, use_cache=True)
                     chunks[position] = output.last_hidden_state.cpu()
                     progress.advance(bar, len(recorders) * chunk.shape[1])
             grams += [recorder.finish() for recorder in recorders]
