@@ -1,7 +1,6 @@
 import math
 import shutil
 import subprocess
-import sys
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable
@@ -26,13 +25,11 @@ from inspect_ai.solver import Generate, Solver, TaskState, solver
 from inspect_ai.tool import ToolInfo, bash, python, update_plan
 from inspect_ai.util import ComposeBuild, ComposeConfig, time_limit
 from inspect_harbor._harbor.hub import HubClient
-from rich.console import Console
-from rich.progress import track
 
 from shared.config import Config, TaskConfig
 from shared.server import BASE_URL, MODEL_NAME, serve_model
 from utils import SEED
-from utils.log import logger, report, tidy_inspect_output
+from utils.log import logger, report, terminal_progress, tidy_inspect_output
 
 CLIENT_TIMEOUT = 3 * 60 * 60
 PULL_WORKERS = 12
@@ -105,15 +102,11 @@ class TaskRunner[C: TaskConfig](ABC):
             for service in spec.config.services.values()
             if service.image
         }
-        with ThreadPoolExecutor(max_workers=PULL_WORKERS) as pool:
+        # The progress bar goes to the terminal only, not into console.log.
+        with ThreadPoolExecutor(max_workers=PULL_WORKERS) as pool, terminal_progress() as progress:
             done = pool.map(lambda item: _get_image(image=item[0], build=item[1]), images.items())
-            # The progress bar goes to the terminal only, not into console.log.
-            for _ in track(
-                done,
-                description="pulling and building images",
-                total=len(images),
-                console=Console(file=sys.__stderr__),
-                transient=True,
+            for _ in progress.track(
+                done, description="pulling and building images", total=len(images)
             ):
                 pass
 

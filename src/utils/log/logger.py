@@ -13,9 +13,18 @@ from rich.progress import Progress
 
 LOG_TIME_FORMAT = "%H:%M:%S"
 
+# Progress bars and log lines share this console, so a line never lands on an unfinished bar.
+_terminal = Console(file=sys.__stdout__)
+
 logger = logging.getLogger("dense_to_moe")
 logger.addHandler(
-    RichHandler(log_time_format=LOG_TIME_FORMAT, show_path=False, rich_tracebacks=True)
+    RichHandler(
+        console=_terminal,
+        log_time_format=LOG_TIME_FORMAT,
+        omit_repeated_times=False,
+        show_path=False,
+        rich_tracebacks=True,
+    )
 )
 logger.setLevel(logging.INFO)
 logger.propagate = False
@@ -41,7 +50,7 @@ class _Tee:
 
 
 def terminal_progress() -> Progress:
-    return Progress(console=Console(file=sys.__stderr__), transient=True)
+    return Progress(console=_terminal, transient=True)
 
 
 def open_log(*, path: Path) -> IO[str]:
@@ -61,5 +70,10 @@ def open_log(*, path: Path) -> IO[str]:
 @cache
 def log_to(*, path: Path) -> None:
     file = open_log(path=path)
+    handler = logging.StreamHandler(file)
+    handler.setFormatter(
+        logging.Formatter("%(asctime)s %(levelname)-8s %(message)s", LOG_TIME_FORMAT)
+    )
+    logger.addHandler(handler)
     sys.stdout = _Tee(stream=sys.stdout, file=file)  # type: ignore[assignment]
     sys.stderr = _Tee(stream=sys.stderr, file=file)  # type: ignore[assignment]
