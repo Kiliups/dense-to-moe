@@ -17,7 +17,8 @@ from utils import SEED
 from utils.log import logger, terminal_progress
 
 BATCH_SIZE = 256
-LEARNING_RATE = 5e-4
+LEARNING_RATE = 1e-4
+WARMUP_SHARE = 0.05
 WEIGHT_DECAY = 1e-4
 
 
@@ -111,7 +112,13 @@ def train_routers(
     )
     train = samples[SampleSplit.TRAIN]
     steps = config.router_epochs * sum(math.ceil(len(tokens) / BATCH_SIZE) for tokens in train)
-    schedule = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=steps)
+    schedule = torch.optim.lr_scheduler.OneCycleLR(
+        optimizer,
+        max_lr=LEARNING_RATE,
+        total_steps=steps,
+        pct_start=WARMUP_SHARE,
+        cycle_momentum=False,
+    )
     total = sum(map(len, train))
     conversations, validation = (
         list(zip(split, weigh_tokens(config=config, samples=split), strict=True))
