@@ -125,6 +125,14 @@ def load_samples(*, config: MoeConfig, inspect_dir: Path) -> dict[SampleSplit, l
     for split, conversations in samples.items():
         if not conversations:
             raise ValueError(f"No recorded model token IDs left for {split.value} in {inspect_dir}")
+        marks = torch.cat(mark_assistant_tokens(config=config, samples=conversations))
+        assistant = int(marks.sum())
+        logger.info(
+            "%s: %s assistant tokens and %s other tokens",
+            split.value,
+            f"{assistant:,}",
+            f"{len(marks) - assistant:,}",
+        )
     return samples
 
 

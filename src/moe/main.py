@@ -10,7 +10,8 @@ from moe.c_clustering import find_experts, shuffle_experts
 from moe.d_router import JointRouter, Router, create_routers, train_routers
 from moe.e_distill import distill
 from moe.error import Evaluator, create_perfect_routers
-from moe.f_export import export, quantize
+from moe.f_mtp import tune_mtp
+from moe.g_export import export, quantize
 from moe.utils import (
     STAGE_RESULTS,
     SampleSplit,
@@ -77,9 +78,10 @@ def main() -> None:
     evaluator.measure(name="Distilled", mlps=mlps)
 
     if config.architecture is QWEN:
+        mtp = tune_mtp(model=model, mlps=mlps, samples=train, config=config)
         quantize(model=model, mlps=mlps, samples=samples[SampleSplit.VALIDATION])
         evaluator.measure(name="INT4", mlps=mlps)
-        export(model=model, mlps=mlps, config=config)
+        export(model=model, mlps=mlps, mtp=mtp, config=config)
     logger.info("total time: %s", timedelta(seconds=round(time.monotonic() - started)))
 
 

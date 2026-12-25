@@ -20,6 +20,8 @@ from shared import MoeConfig
 from utils.log import logger
 
 PREFIX = "model.language_model"
+MTP = "mtp.layers.0.mlp"
+PROJECTIONS = ("gate_proj", "up_proj", "down_proj")
 GROUP_SIZE = 64
 WINDOW = 8192
 SCHEME = QuantizationScheme(
@@ -28,7 +30,7 @@ SCHEME = QuantizationScheme(
 )
 INT4 = QuantizationConfig(
     config_groups={"group_0": SCHEME},
-    ignore=["lm_head", "re:.*in_proj_[ab]$", "re:.*visual.*"],
+    ignore=["lm_head", "re:.*in_proj_[ab]$", "re:.*visual.*", "re:.*mtp.*"],
     format="pack-quantized",
     quantization_status="compressed",
 )
@@ -55,30 +57,35 @@ def quantize(*, model: PreTrainedModel, mlps: nn.ModuleList, samples: list[list[
 
 
 @torch.no_grad()
-def export(*, model: PreTrainedModel, mlps: nn.ModuleList, config: MoeConfig) -> None:
+def export(
+    *, model: PreTrainedModel, mlps: nn.ModuleList, mtp: LoraMoe | None, config: MoeConfig
+) -> None:
     source, out = Path(config.model), config.data / "model"
     shutil.copytree(source, out, ignore=shutil.ignore_patterns("*.safetensors*"))
     tensors = {}
     for path in source.glob("*.safetensors"):
-        tensors |= {k: v for k, v in load_file(path).items() if not k.startswith("mtp.")}
-    for index, mlp in enumerate(mlps):
+        tensors |= load_file(path)
+    moes = {f"{PREFIX}.layers.{index}.mlp": mlp for index, mlp in enumerate(mlps)}
+    modules = {
+        f"{PREFIX}.{name}": module
+        for name, module in model.get_decoder().named_modules()
+        if hasattr(module, "weight_scale")
+    }
+    if mtp:
+        _merge_lora(mlp=mtp)
+        moes[MTP] = mtp
+        modules |= {f"{MTP}.{name}": getattr(mtp, name) for name in PROJECTIONS}
+    for name, mlp in moes.items():
         router = mlp.router.weight.bfloat16().cpu()
-        tensors[f"{PREFIX}.layers.{index}.mlp.gate.weight"] = router
-        tensors[f"{PREFIX}.layers.{index}.mlp.shared_expert_gate.weight"] = torch.zeros_like(
-            router[:1]
-        )
-    for name, module in model.get_decoder().named_modules():
-        if not hasattr(module, "weight_scale"):
-            continue
-        del tensors[f"{PREFIX}.{name}.weight"]
-        parts = {name: (module.weight, module.weight_scale)}
-        if ".mlp." in name:
-            parts = _split_experts(name=name, module=module, config=config)
-        for part, (weight, scale) in parts.items():
-            packed = PackedQuantizationCompressor.compress(
-                {"weight": weight, "weight_scale": scale}, SCHEME
-            )
-            tensors |= {f"{PREFIX}.{part}.{key}": value.cpu() for key, value in packed.items()}
+        tensors[f"{name}.gate.weight"] = router
+        tensors[f"{name}.shared_expert_gate.weight"] = torch.zeros_like(router[:1])
+    for name, module in modules.items():
+        del tensors[f"{name}.weight"]
+        for part, values in _split_experts(name=name, module=module, config=config).items():
+            packed = values
+            if "weight_scale" in values:
+                packed = PackedQuantizationCompressor.compress(values, SCHEME)
+            tensors |= {f"{part}.{key}": value.cpu() for key, value in packed.items()}
     save_torch_state_dict(tensors, out)
     _write_config(path=out / "config.json", config=config)
     logger.info("exported the INT4 MoE to %s", out)
@@ -86,39 +93,44 @@ def export(*, model: PreTrainedModel, mlps: nn.ModuleList, config: MoeConfig) ->
 
 def _split_experts(
     *, name: str, module: nn.Module, config: MoeConfig
-) -> dict[str, tuple[torch.Tensor, torch.Tensor]]:
+) -> dict[str, dict[str, torch.Tensor]]:
+    keys = [key for key in ("weight", "weight_scale") if hasattr(module, key)]
+    if ".mlp." not in name:
+        return {name: {key: getattr(module, key) for key in keys}}
     parent, projection = name.rsplit(".", 1)
     down = projection == "down_proj"
-    shared = module.weight.shape[int(down)] - config.experts * config.expert_width
-    widths = torch.tensor([config.expert_width] * config.experts + [shared])
+    experts = [f"{parent}.experts.{index}.{projection}" for index in range(config.experts)]
+    experts.append(f"{parent}.shared_expert.{projection}")
     # vLLM's router weights sum to one, and its zero gate halves the shared expert.
-    factors = [config.active_experts] * config.experts + [2] if down else [1] * len(widths)
-    weights = module.weight.split(widths.tolist(), int(down))
-    scales = module.weight_scale.split(
-        (widths // GROUP_SIZE if down else widths).tolist(), int(down)
-    )
-    experts = [f"experts.{index}" for index in range(config.experts)] + ["shared_expert"]
-    return {
-        f"{parent}.{expert}.{projection}": (weight * factor, scale * factor)
-        for expert, weight, scale, factor in zip(experts, weights, scales, factors, strict=True)
-    }
+    factors = [config.active_experts] * config.experts + [2] if down else [1] * len(experts)
+    parts = {expert: {} for expert in experts}
+    for key in keys:
+        values = getattr(module, key)
+        width = config.expert_width // (GROUP_SIZE if down and key == "weight_scale" else 1)
+        routed = config.experts * width
+        sizes = [width] * config.experts + [values.shape[int(down)] - routed]
+        pieces = values.split(sizes, int(down))
+        for expert, piece, factor in zip(experts, pieces, factors, strict=True):
+            parts[expert][key] = piece * factor
+    return parts
 
 
 def _write_config(*, path: Path, config: MoeConfig) -> None:
     model = json.loads(path.read_text())
-    model["architectures"] = ["Qwen3_5MoeForConditionalGeneration"]
-    model["model_type"] = "qwen3_5_moe"
-    model["vision_config"]["model_type"] = "qwen3_5_moe_vision"
     text = model["text_config"]
-    neurons = text.pop("intermediate_size")
+    routed_neurons = config.experts * config.expert_width
     text |= {
-        "model_type": "qwen3_5_moe_text",
         "num_experts": config.experts,
         "num_experts_per_tok": config.active_experts,
         "moe_intermediate_size": config.expert_width,
-        "shared_expert_intermediate_size": neurons - config.experts * config.expert_width,
-        "mtp_num_hidden_layers": 0,
+        "shared_expert_intermediate_size": text["intermediate_size"] - routed_neurons,
     }
+    model |= {
+        "architectures": ["Qwen3_5MoeForConditionalGeneration"],
+        "model_type": "qwen3_5_moe",
+    }
+    model["vision_config"]["model_type"] = "qwen3_5_moe_vision"
+    text["model_type"] = "qwen3_5_moe_text"
     model["quantization_config"] = INT4.model_dump(mode="json", exclude_none=True)
     path.write_text(json.dumps(model, indent=2))
 
@@ -130,7 +142,7 @@ def _merge_lora(*, mlp: LoraMoe) -> None:
     order = (router.experts % (len(router.weight) + 1)).argsort()
     router.experts = router.experts[order]
     router.weight.copy_(router.weight.bfloat16())
-    for name in ("gate_proj", "up_proj", "down_proj"):
+    for name in PROJECTIONS:
         lora = getattr(mlp, name)
         weight = lora.base.weight + lora.up.weight @ lora.down.weight
         lora.base.weight.copy_(weight[:, order] if name == "down_proj" else weight[order])
