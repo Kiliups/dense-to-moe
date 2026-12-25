@@ -10,16 +10,16 @@ MINIMUM_GAIN = 1e-9
 
 
 def find_experts(
-    *, grams: list[torch.Tensor], strengths: list[torch.Tensor], config: MoeConfig
+    *, fits: list[torch.Tensor], strengths: list[torch.Tensor], config: MoeConfig
 ) -> torch.Tensor:
     with terminal_progress() as progress:
         experts = [
-            _cluster_layer(gram=gram.cuda(), strengths=strength.cuda(), config=config).cpu()
-            for gram, strength in zip(
-                progress.track(grams, description="clustering"), strengths, strict=True
+            _cluster_layer(fit=fit.cuda(), strengths=strength.cuda(), config=config).cpu()
+            for fit, strength in zip(
+                progress.track(fits, description="clustering"), strengths, strict=True
             )
         ]
-    logger.info("clustered all %d layers", len(grams))
+    logger.info("clustered all %d layers", len(fits))
     return torch.stack(experts)
 
 
@@ -39,19 +39,20 @@ def group_members(*, experts: torch.Tensor, count: int) -> torch.Tensor:
 
 
 def _cluster_layer(
-    *, gram: torch.Tensor, strengths: torch.Tensor, config: MoeConfig
+    *, fit: torch.Tensor, strengths: torch.Tensor, config: MoeConfig
 ) -> torch.Tensor:
     routed_neurons = config.experts * config.expert_width
-    if routed_neurons > len(gram):
-        raise ValueError(f"The experts need more than the layer's {len(gram)} neurons")
+    if routed_neurons > len(strengths):
+        raise ValueError(f"The experts need more than the layer's {len(strengths)} neurons")
 
     weakest = strengths.argsort()[:routed_neurons]
-    similarity = gram[weakest][:, weakest].double()
-    similarity = (similarity + similarity.T) / similarity.trace()
+    routed_fit = fit[:, weakest].double()
+    similarity = routed_fit.T @ routed_fit
+    similarity /= similarity.trace()
     experts = _start_experts(similarity=similarity, config=config)
 
     similarity.fill_diagonal_(0)
-    rounds = pair_rounds(count=config.experts, device=gram.device)
+    rounds = pair_rounds(count=config.experts, device=fit.device)
     improved = True
     while improved:
         improved = False
@@ -60,7 +61,7 @@ def _cluster_layer(
                 similarity=similarity, experts=experts, first=first, second=second
             )
 
-    assignments = torch.full((len(gram),), SHARED_EXPERT, device=gram.device)
+    assignments = torch.full((len(strengths),), SHARED_EXPERT, device=fit.device)
     for expert, members in enumerate(experts):
         assignments[weakest[members]] = expert
     return assignments

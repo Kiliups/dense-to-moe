@@ -43,9 +43,9 @@ def main() -> None:
     if experts_path.exists():
         experts = torch.load(experts_path).long()
     else:
-        grams, strengths = measure_neurons(model=model, samples=train, config=config)
-        experts = find_experts(grams=grams, strengths=strengths, config=config)
-        del grams  # about 78 GB of CPU memory
+        fits, strengths = measure_neurons(model=model, samples=train, config=config)
+        experts = find_experts(fits=fits, strengths=strengths, config=config)
+        del fits  # about 23 GB of CPU memory
         torch.save(experts.short(), experts_path)
     evaluator = Evaluator(model=model, samples=test, config=config)
     for name, groups in (

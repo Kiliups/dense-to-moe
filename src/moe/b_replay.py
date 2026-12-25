@@ -1,7 +1,6 @@
 from collections.abc import Iterator
 
 import torch
-from torch.nn.functional import normalize
 from transformers import DynamicCache, PreTrainedModel
 
 from moe.utils import weigh_tokens
@@ -9,8 +8,8 @@ from shared import MoeConfig
 from utils.log import logger, terminal_progress
 
 CHUNK = 2048
-LAYERS_PER_PASS = 8  # each layer's similarity matrix takes 1.2 GB of GPU memory
-NEURONS_PER_BLOCK = 2048
+LAYERS_PER_PASS = 8  # each layer's fit takes 0.5 GB of GPU memory
+DAMPING = 1e-3  # keeps the fit solvable when inputs are nearly dependent
 
 
 def replay(
@@ -23,37 +22,52 @@ def replay(
         yield output.last_hidden_state[0]
 
 
-class ContributionGram:
-    def __init__(self, *, projection: torch.nn.Linear) -> None:
-        width = projection.in_features
-        self.gram = projection.weight.new_zeros(width, width, dtype=torch.float32)
-        self.weight_norms = projection.weight.float().norm(dim=0)
+class ContributionFit:
+    """Fit each neuron's contribution as a linear function of the router's input."""
+
+    def __init__(self, *, mlp: torch.nn.Module) -> None:
+        weight = mlp.down_proj.weight
+        hidden, neurons = weight.shape
+        self.input_gram = weight.new_zeros(hidden, hidden, dtype=torch.float32)
+        self.covariance = weight.new_zeros(hidden, neurons, dtype=torch.float32)
+        self.weight_norms = weight.float().norm(dim=0)
         self.strengths = torch.zeros_like(self.weight_norms)
         self.token_weights: Iterator[torch.Tensor] = iter(())
-        self.hook = projection.register_forward_hook(self.record)
+        self.hooks = [
+            mlp.register_forward_pre_hook(self.keep_inputs),
+            mlp.down_proj.register_forward_hook(self.record),
+        ]
+
+    def keep_inputs(self, _: torch.nn.Module, inputs: tuple[torch.Tensor]) -> None:  # noqa: PLR0917
+        self.router_inputs = inputs[0][0].float()
 
     def record(  # noqa: PLR0917
         self, projection: torch.nn.Linear, inputs: tuple[torch.Tensor], output: torch.Tensor
     ) -> None:
-        # Project each neuron's contribution onto the direction of the MLP output.
+        # Measure each neuron's share of the MLP output. The router loss is relative too.
         activations = inputs[0][0]
-        direction = normalize(output[0].float(), dim=-1).to(activations.dtype)
+        output_norms = output[0].float().norm(dim=-1, keepdim=True)
+        direction = (output[0].float() / output_norms.square()).to(activations.dtype)
         contributions = activations.float() * (direction @ projection.weight).float()
         weights = next(self.token_weights).to(contributions.device)
         # Without squaring, neurons that matter on many tokens outrank those with a few peaks.
         strengths = activations.float().abs() * self.weight_norms
-        self.strengths += weights @ (strengths / output[0].float().norm(dim=-1, keepdim=True))
-        weighted = contributions * weights[:, None]
+        self.strengths += weights @ (strengths / output_norms)
+        weighted_inputs = (self.router_inputs * weights[:, None]).T
         torch.backends.cuda.matmul.allow_tf32 = True
-        # The matrix is symmetric, so compute only the blocks on and above the diagonal.
-        for start in range(0, len(self.gram), NEURONS_PER_BLOCK):
-            rows = slice(start, start + NEURONS_PER_BLOCK)
-            self.gram[rows, start:].addmm_(contributions[:, rows].T, weighted[:, start:])
+        self.input_gram.addmm_(weighted_inputs, self.router_inputs)
+        self.covariance.addmm_(weighted_inputs, contributions)
         torch.backends.cuda.matmul.allow_tf32 = False
 
     def finish(self) -> torch.Tensor:
-        self.hook.remove()
-        return (self.gram.triu() + self.gram.triu(diagonal=1).T).cpu()
+        """Return one column per neuron. Their inner products compare the fitted contributions."""
+        for hook in self.hooks:
+            hook.remove()
+        input_gram = self.input_gram.double()
+        input_gram.diagonal().mul_(1 + DAMPING)
+        factor = torch.linalg.cholesky(input_gram)
+        fit = torch.linalg.solve_triangular(factor, self.covariance.double(), upper=False)
+        return fit.float().cpu()
 
 
 @torch.inference_mode()
@@ -77,7 +91,7 @@ def measure_neurons(
         for tokens in samples
     ]
     token_weights = weigh_tokens(config=config, samples=samples)
-    grams, strengths = [], []
+    fits, strengths = [], []
 
     with terminal_progress() as progress:
         bar = progress.add_task("replaying", total=len(layers) * sum(map(len, samples)))
@@ -86,9 +100,7 @@ def measure_neurons(
             decoder.layers = layers[start:stop]
             # Mask construction requires a full attention entry even for linear attention.
             decoder.config.layer_types = [*layer_types[start:stop], "full_attention"]
-            recorders = [
-                ContributionGram(projection=layer.mlp.down_proj) for layer in decoder.layers
-            ]
+            recorders = [ContributionFit(mlp=layer.mlp) for layer in decoder.layers]
             progress.update(bar, description=f"replaying layers {start + 1}-{stop}/{len(layers)}")
             for chunks, weights in zip(conversations, token_weights, strict=True):
                 for recorder in recorders:
@@ -98,7 +110,7 @@ def measure_neurons(
                     output = decoder(inputs_embeds=chunk.to(device), cache=cache, use_cache=True)
                     chunks[position] = output.last_hidden_state.cpu()
                     progress.advance(bar, len(recorders) * chunk.shape[1])
-            grams += [recorder.finish() for recorder in recorders]
+            fits += [recorder.finish() for recorder in recorders]
             strengths += [recorder.strengths.cpu() for recorder in recorders]
             del recorder, recorders  # free the GPU memory before the next pass
 
@@ -106,4 +118,4 @@ def measure_neurons(
         attention.layer_idx = index
     decoder.layers, decoder.config.layer_types, decoder.norm = layers, layer_types, norm
     logger.info("replayed all %d layers", len(layers))
-    return grams, strengths
+    return fits, strengths
