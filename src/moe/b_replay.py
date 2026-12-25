@@ -5,7 +5,7 @@ import torch
 from torch.nn.functional import normalize
 from transformers import DynamicCache, PreTrainedModel
 
-from moe.utils import decoder_layers, dense_mlps, weigh_tokens
+from moe.utils import decoder_layers, dense_mlps, tf32, weigh_tokens
 from shared import MoeConfig
 from utils.log import logger, terminal_progress
 
@@ -43,12 +43,11 @@ class ContributionGram:
         strengths = activations.float().abs() * self.weight_norms
         self.strengths += weights @ (strengths / output[0].float().norm(dim=-1, keepdim=True))
         weighted = contributions * weights[:, None]
-        torch.backends.cuda.matmul.allow_tf32 = True
         # The matrix is symmetric, so compute only the blocks on and above the diagonal.
-        for start in range(0, len(self.gram), NEURONS_PER_BLOCK):
-            rows = slice(start, start + NEURONS_PER_BLOCK)
-            self.gram[rows, start:].addmm_(contributions[:, rows].T, weighted[:, start:])
-        torch.backends.cuda.matmul.allow_tf32 = False
+        with tf32():
+            for start in range(0, len(self.gram), NEURONS_PER_BLOCK):
+                rows = slice(start, start + NEURONS_PER_BLOCK)
+                self.gram[rows, start:].addmm_(contributions[:, rows].T, weighted[:, start:])
 
     def finish(self) -> torch.Tensor:
         self.hook.remove()

@@ -10,7 +10,7 @@ from transformers import PreTrainedModel
 from moe.b_replay import CHUNK, replay
 from moe.c_clustering import SHARED_EXPERT, group_members
 from moe.d_router import Router, mlp_activations, routed_layers
-from moe.utils import Mlp, dense_mlps, mark_assistant_tokens
+from moe.utils import Mlp, dense_mlps, mark_assistant_tokens, tf32
 from shared import MoeConfig
 from utils.log import terminal_progress
 
@@ -38,9 +38,8 @@ class PerfectRouter(torch.nn.Module):
         expert_activations = activations[0][:, self.members]
         expert_weights = projection.weight[:, self.members]
         outputs = torch.einsum("tew,hew->teh", expert_activations, expert_weights).float()
-        torch.backends.cuda.matmul.allow_tf32 = True  # TF32 holds the BF16 outputs exactly
-        overlaps = outputs @ outputs.mT
-        torch.backends.cuda.matmul.allow_tf32 = False
+        with tf32():
+            overlaps = outputs @ outputs.mT
         chosen = self._choose_experts(overlaps=overlaps)
         moe = linear(activations * (chosen[:, self.experts] | self.shared), projection.weight)
         errors = (dense - moe).float().norm(dim=-1) / dense.float().norm(dim=-1)

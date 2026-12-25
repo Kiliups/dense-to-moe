@@ -2,6 +2,8 @@ import json
 import os
 import random
 import subprocess
+from collections.abc import Iterator
+from contextlib import contextmanager
 from enum import Enum, StrEnum
 from pathlib import Path
 from typing import cast
@@ -81,6 +83,15 @@ def log_active_parameters(*, config: MoeConfig) -> None:
     logger.info(
         "%.1fB of %.1fB parameters active (%.0f%%)", active / 1e9, total / 1e9, 100 * active / total
     )
+
+
+@contextmanager
+def tf32() -> Iterator[None]:
+    torch.backends.cuda.matmul.allow_tf32 = True
+    try:
+        yield
+    finally:
+        torch.backends.cuda.matmul.allow_tf32 = False
 
 
 def load_model(*, config: MoeConfig) -> PreTrainedModel:
