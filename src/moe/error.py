@@ -10,7 +10,7 @@ from transformers import PreTrainedModel
 
 from moe.b_replay import CHUNK, replay
 from moe.c_clustering import SHARED_EXPERT, group_members
-from moe.d_router import Router, mlp_activations, routed_layers
+from moe.d_router import BATCH_SIZE, Router, mlp_activations, routed_layers
 from moe.utils import Mlp, dense_mlps, mark_assistant_tokens, tf32
 from shared import MoeConfig
 from utils.log import LOG_TIME_FORMAT, terminal_progress
@@ -36,16 +36,24 @@ class PerfectRouter(torch.nn.Module):
         projection = self.mlp.down_proj
         activations = mlp_activations(mlp=self.mlp, hidden=hidden)
         dense = projection(activations)
-        expert_activations = activations[0][:, self.members]
         expert_weights = projection.weight[:, self.members]
-        outputs = torch.einsum("tew,hew->teh", expert_activations, expert_weights).float()
-        with tf32():
-            overlaps = outputs @ outputs.mT
-        chosen = self._choose_experts(overlaps=overlaps)
+        overlaps = [
+            self._measure_overlaps(activations=batch, expert_weights=expert_weights)
+            for batch in activations[0].split(BATCH_SIZE)
+        ]
+        chosen = self._choose_experts(overlaps=torch.cat(overlaps))
         moe = linear(activations * (chosen[:, self.experts] | self.shared), projection.weight)
         errors = (dense - moe).float().norm(dim=-1) / dense.float().norm(dim=-1)
         self.error += errors[0] @ next(self.token_weights).to(errors.device)
         return moe
+
+    def _measure_overlaps(
+        self, *, activations: torch.Tensor, expert_weights: torch.Tensor
+    ) -> torch.Tensor:
+        expert_activations = activations[:, self.members]
+        outputs = torch.einsum("tew,hew->teh", expert_activations, expert_weights).float()
+        with tf32():
+            return outputs @ outputs.mT
 
     def _choose_experts(self, *, overlaps: torch.Tensor) -> torch.Tensor:
         # Each gain is the reduction in squared error from adding that expert alone.

@@ -102,7 +102,7 @@ def load_model(*, config: MoeConfig) -> PreTrainedModel:
         config.model,
         dtype=torch.bfloat16,
         device_map="auto",
-        attn_implementation="flash_attention_2",
+        attn_implementation="kernels-community/flash-attn2",
     ).eval()
 
 
