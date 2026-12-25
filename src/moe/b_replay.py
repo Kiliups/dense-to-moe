@@ -14,12 +14,10 @@ LAYERS_PER_PASS = 8  # each layer's similarity matrix takes 1.2 GB of GPU memory
 NEURONS_PER_BLOCK = 2048
 
 
-def replay(
-    *, model: PreTrainedModel, tokens: list[int], chunk_size: int = CHUNK
-) -> Iterator[torch.Tensor]:
+def replay(*, model: PreTrainedModel, tokens: list[int]) -> Iterator[torch.Tensor]:
     decoder = model.get_decoder()
     cache = DynamicCache(config=decoder.config)
-    for chunk in torch.tensor(tokens, device=decoder.device).split(chunk_size):
+    for chunk in torch.tensor(tokens, device=decoder.device).split(CHUNK):
         output = decoder(input_ids=chunk[None], cache=cache, use_cache=True)
         yield output.last_hidden_state[0]
 
