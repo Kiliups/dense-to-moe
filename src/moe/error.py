@@ -10,7 +10,7 @@ from transformers import PreTrainedModel
 from moe.b_replay import CHUNK, replay
 from moe.c_clustering import SHARED_EXPERT, group_members
 from moe.d_router import Router, mlp_activations, routed_layers
-from moe.utils import mark_assistant_tokens
+from moe.utils import Mlp, dense_mlps, mark_assistant_tokens
 from shared import MoeConfig
 from utils.log import terminal_progress
 
@@ -21,7 +21,7 @@ TABLE_WIDTH = 140  # fits every step, so narrow terminals do not cut off the log
 class PerfectRouter(torch.nn.Module):
     """Approximate the dense output by greedily selecting experts and revising each pick."""
 
-    def __init__(self, *, mlp: torch.nn.Module, experts: torch.Tensor, config: MoeConfig) -> None:
+    def __init__(self, *, mlp: Mlp, experts: torch.Tensor, config: MoeConfig) -> None:
         super().__init__()
         self.mlp = mlp
         self.experts = experts
@@ -67,11 +67,11 @@ def create_perfect_routers(
 ) -> list[PerfectRouter]:
     return [
         PerfectRouter(
-            mlp=layer.mlp,
-            experts=assignments.to(layer.mlp.down_proj.weight.device),
+            mlp=mlp,
+            experts=assignments.to(mlp.down_proj.weight.device),
             config=config,
         )
-        for layer, assignments in zip(model.get_decoder().layers, experts, strict=True)
+        for mlp, assignments in zip(dense_mlps(model=model), experts, strict=True)
     ]
 
 

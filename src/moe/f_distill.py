@@ -3,6 +3,7 @@ import random
 from collections import deque
 from collections.abc import Iterator
 from itertools import islice
+from typing import Any
 
 import torch
 from torch import nn
@@ -11,11 +12,11 @@ from torch.utils.checkpoint import checkpoint
 from transformers import DynamicCache, PreTrainedModel
 
 from moe.b_replay import CHUNK
-from moe.d_router import WARMUP_SHARE, Router, mlp_activations, routed_layers
+from moe.d_router import WARMUP_SHARE, Router, routed_layers
 from moe.error import compute_logits, final_hidden_states
 from moe.utils import SampleSplit, mark_assistant_tokens
 from shared import MoeConfig
-from utils import SEED
+from utils.constants import SEED
 from utils.log import logger, terminal_progress
 
 RANK = 256
@@ -51,7 +52,7 @@ class LoraMoe(nn.Module):
         self.down_proj = LoraLinear(base=router.mlp.down_proj)
 
     def forward(self, hidden: torch.Tensor) -> torch.Tensor:  # noqa: PLR0917
-        activations = mlp_activations(mlp=self, hidden=hidden)
+        activations = self.act_fn(self.gate_proj(hidden)) * self.up_proj(hidden)
         gates = self.router.gate_neurons(weights=self.router.route(hidden=hidden))
         return self.down_proj(activations * gates.to(activations.dtype))
 
@@ -65,7 +66,8 @@ class ChunkCache(DynamicCache):
         return None if state is None else state.clone()
 
     def detach(self) -> None:
-        for layer in self.layers:
+        layers: list[Any] = self.layers  # their types do not cover both kinds of layers
+        for layer in layers:
             if hasattr(layer, "recurrent_states"):
                 layer.conv_states[0].detach_()
                 layer.recurrent_states[0].detach_()
@@ -111,12 +113,13 @@ def distill(
                     optimizer.zero_grad()
                     schedule.step()
             with torch.no_grad():
-                validation_losses = sum(
+                validation_losses = [
                     chunk_losses
                     for conversation in validation
                     for chunk_losses in _replay(model=model, conversation=conversation)
-                )
-            validation_kl, validation_ce = (validation_losses / validation_tokens).tolist()
+                ]
+            mean_losses = torch.stack(validation_losses).sum(dim=0) / validation_tokens
+            validation_kl, validation_ce = mean_losses.tolist()
             logger.info(
                 "%s: assistant KL %.4f and CE %.4f in validation",
                 description,
@@ -174,12 +177,13 @@ def _replay(
             *(part.split(LOGIT_CHUNK) for part in (hidden, dense_hidden, written)), strict=True
         )
         # Checkpointing computes the logits again in the backward pass instead of storing them.
-        yield sum(
+        losses = [
             checkpoint(
                 _sum_losses, model=model, hidden=moe, dense=target, written=ids, use_reentrant=False
             )
             for moe, target, ids in parts
-        )
+        ]
+        yield torch.stack(losses).sum(dim=0)
 
 
 def _sum_losses(

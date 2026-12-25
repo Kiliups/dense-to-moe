@@ -1,10 +1,11 @@
 from collections.abc import Iterator
+from typing import Any
 
 import torch
 from torch.nn.functional import normalize
 from transformers import DynamicCache, PreTrainedModel
 
-from moe.utils import weigh_tokens
+from moe.utils import decoder_layers, dense_mlps, weigh_tokens
 from shared import MoeConfig
 from utils.log import logger, terminal_progress
 
@@ -62,8 +63,11 @@ def measure_neurons(
 ) -> tuple[list[torch.Tensor], list[torch.Tensor]]:
     decoder = model.get_decoder()
     device = decoder.device
-    layers, layer_types, norm = decoder.layers, decoder.config.layer_types, decoder.norm
-    attentions = [getattr(layer, "linear_attn", None) or layer.self_attn for layer in layers]
+    layers, mlps = decoder_layers(model=model), dense_mlps(model=model)
+    layer_types, norm = decoder.config.layer_types, decoder.norm
+    attentions: list[Any] = [
+        getattr(layer, "linear_attn", None) or layer.self_attn for layer in layers
+    ]
     # Each pass has its own cache, so its layers count from zero.
     for index, attention in enumerate(attentions):
         attention.layer_idx = index % LAYERS_PER_PASS
@@ -71,7 +75,7 @@ def measure_neurons(
     decoder.norm = torch.nn.Identity()
     conversations = [
         [
-            decoder.embed_tokens(chunk[None]).cpu()
+            decoder.get_input_embeddings()(chunk[None]).cpu()
             for chunk in torch.tensor(tokens, device=device).split(CHUNK)
         ]
         for tokens in samples
@@ -86,9 +90,7 @@ def measure_neurons(
             decoder.layers = layers[start:stop]
             # Mask construction requires a full attention entry even for linear attention.
             decoder.config.layer_types = [*layer_types[start:stop], "full_attention"]
-            recorders = [
-                ContributionGram(projection=layer.mlp.down_proj) for layer in decoder.layers
-            ]
+            recorders = [ContributionGram(projection=mlp.down_proj) for mlp in mlps[start:stop]]
             progress.update(bar, description=f"replaying layers {start + 1}-{stop}/{len(layers)}")
             for chunks, weights in zip(conversations, token_weights, strict=True):
                 for recorder in recorders:
@@ -100,7 +102,7 @@ def measure_neurons(
                     progress.advance(bar, len(recorders) * chunk.shape[1])
             grams += [recorder.finish() for recorder in recorders]
             strengths += [recorder.strengths.cpu() for recorder in recorders]
-            del recorder, recorders  # free the GPU memory before the next pass
+            recorder = recorders = None  # free the GPU memory before the next pass
 
     for index, attention in enumerate(attentions):
         attention.layer_idx = index

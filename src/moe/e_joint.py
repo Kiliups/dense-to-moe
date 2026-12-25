@@ -1,9 +1,9 @@
 import torch
-from torch import nn
 from torch.nn.functional import pad
 
 from moe.c_clustering import pair_rounds
 from moe.d_router import Router
+from moe.utils import Mlp
 from shared import MoeConfig
 
 REGROUP_STEPS = 64
@@ -14,7 +14,7 @@ COST_DECAY = 0.99
 class JointRouter(Router):
     """Also swap neurons between all experts while training when that lowers the layer error."""
 
-    def __init__(self, *, mlp: nn.Module, experts: torch.Tensor, config: MoeConfig) -> None:
+    def __init__(self, *, mlp: Mlp, experts: torch.Tensor, config: MoeConfig) -> None:
         super().__init__(mlp=mlp, experts=experts, config=config)
         # Split the shared expert into groups as wide as the others to swap many of its neurons.
         self.group_width = config.expert_width

@@ -9,6 +9,7 @@ from typing import Any
 from inspect_ai._display.plain import display as plain_display
 from inspect_ai.log import EvalLog, EvalResults
 from inspect_ai.util._sandbox.docker import docker as inspect_docker
+from inspect_ai.util._sandbox.docker.compose import compose_pull
 from rich.console import Console
 from rich.table import Table
 
@@ -17,7 +18,7 @@ from utils.log.logger import LOG_TIME_FORMAT, logger
 
 @cache
 def tidy_inspect_output() -> None:
-    inspect_docker.compose_pull = _quiet(compose=inspect_docker.compose_pull)
+    inspect_docker.compose_pull = _quiet(compose=compose_pull)  # pyright: ignore[reportPrivateImportUsage]
     inspect_docker.print = lambda *_: None  # pyright: ignore[reportAttributeAccessIssue]
     plain_display.print = lambda message: print(  # noqa: T201  # pyright: ignore[reportAttributeAccessIssue]
         f"{time.strftime(LOG_TIME_FORMAT)} {message}"

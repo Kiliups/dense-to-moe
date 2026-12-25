@@ -28,7 +28,7 @@ from inspect_harbor._harbor.hub import HubClient
 
 from shared.config import Config, TaskConfig
 from shared.server import BASE_URL, serve_model
-from utils import SEED
+from utils.constants import SEED
 from utils.log import logger, report, terminal_progress, tidy_inspect_output
 
 CLIENT_TIMEOUT = 3 * 60 * 60
@@ -115,6 +115,7 @@ class TaskRunner[C: TaskConfig](ABC):
             raise RuntimeError("No tasks left to run; all of them failed to build")
         model = f"vllm/{self._config.name}"
         set_model_info(model, ModelInfo(context_length=self._config.context))
+        eval_args: dict[str, Any] = self._eval_args or {}
         logs = []
         local_logs = Path.home() / ".cache" / "inspect-logs" / self._config.log.name
         for number, (config, tasks) in enumerate(self._prepared_tasks, start=1):
@@ -136,7 +137,7 @@ class TaskRunner[C: TaskConfig](ABC):
                     sandbox_prebuilt=True,
                     log_dir=str(local_logs),
                     display="plain",
-                    **(self._eval_args or {}),
+                    **eval_args,
                 )
         shutil.move(local_logs, self._config.log / "inspect")
         return logs
@@ -178,13 +179,15 @@ def _get_image(*, image: str, build: ComposeBuild | str | None) -> None:
         else ["docker", "pull", "-q", image]
     )
     # Docker Hub resets connections when many pulls start at once.
+    error = ""
     for attempt in range(1, PULL_ATTEMPTS + 1):
         result = subprocess.run(command, capture_output=True, text=True, check=False)
         if result.returncode == 0:
             return
+        error = result.stderr.strip()
         if attempt < PULL_ATTEMPTS:
             time.sleep(PULL_RETRY_SECONDS * attempt)
-    logger.warning("failed to get %s:\n%s", image, result.stderr.strip())
+    logger.warning("failed to get %s:\n%s", image, error)
 
 
 def _sample_count(*, samples: str | int, total: int) -> int:

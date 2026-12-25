@@ -2,7 +2,7 @@ import torch
 from sklearn.cluster import kmeans_plusplus
 
 from shared import MoeConfig
-from utils import SEED
+from utils.constants import SEED
 from utils.log import logger, terminal_progress
 
 SHARED_EXPERT = -1

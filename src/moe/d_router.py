@@ -11,9 +11,9 @@ from transformers import PreTrainedModel
 
 from moe.b_replay import CHUNK, replay
 from moe.c_clustering import SHARED_EXPERT
-from moe.utils import SampleSplit, weigh_tokens
+from moe.utils import Mlp, SampleSplit, decoder_layers, dense_mlps, weigh_tokens
 from shared import MoeConfig
-from utils import SEED
+from utils.constants import SEED
 from utils.log import logger, terminal_progress
 
 BATCH_SIZE = 256
@@ -22,12 +22,15 @@ WARMUP_SHARE = 0.05
 WEIGHT_DECAY = 1e-4
 
 
-def mlp_activations(*, mlp: nn.Module, hidden: torch.Tensor) -> torch.Tensor:
+def mlp_activations(*, mlp: Mlp, hidden: torch.Tensor) -> torch.Tensor:
     return mlp.act_fn(mlp.gate_proj(hidden)) * mlp.up_proj(hidden)
 
 
 class Router(nn.Module):
-    def __init__(self, *, mlp: nn.Module, experts: torch.Tensor, config: MoeConfig) -> None:
+    experts: torch.Tensor
+    error: torch.Tensor
+
+    def __init__(self, *, mlp: Mlp, experts: torch.Tensor, config: MoeConfig) -> None:
         super().__init__()
         self.mlp = mlp
         self.active = config.active_experts
@@ -99,7 +102,7 @@ class Router(nn.Module):
 
 @contextmanager
 def routed_layers(*, model: PreTrainedModel, mlps: Iterable[nn.Module]) -> Iterator[None]:
-    layers = model.get_decoder().layers
+    layers = decoder_layers(model=model)
     original = [layer.mlp for layer in layers]
     try:
         for layer, mlp in zip(layers, mlps, strict=True):
@@ -118,8 +121,8 @@ def create_routers(
     kind: type[Router] = Router,
 ) -> list[Router]:
     return [
-        kind(mlp=layer.mlp, experts=assignments, config=config)
-        for layer, assignments in zip(model.get_decoder().layers, experts, strict=True)
+        kind(mlp=mlp, experts=assignments, config=config)
+        for mlp, assignments in zip(dense_mlps(model=model), experts, strict=True)
     ]
 
 

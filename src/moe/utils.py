@@ -8,11 +8,21 @@ from typing import cast
 
 import torch
 from inspect_ai.log import EvalLogInfo, EvalSample, list_eval_logs, read_eval_log_samples
+from torch import nn
 from transformers import AutoConfig, AutoTokenizer, PreTrainedModel
 
 from shared import MoeConfig
-from utils import SEED
+from utils.constants import SEED
 from utils.log import logger
+
+
+class Mlp(nn.Module):
+    """Types of the dense MLP's layers, which PyTorch does not declare."""
+
+    act_fn: nn.Module
+    gate_proj: nn.Linear
+    up_proj: nn.Linear
+    down_proj: nn.Linear
 
 
 class Stage(StrEnum):
@@ -80,6 +90,14 @@ def load_model(*, config: MoeConfig) -> PreTrainedModel:
     return config.architecture.auto_class.from_pretrained(
         config.model, dtype=torch.bfloat16, device_map="auto"
     ).eval()
+
+
+def decoder_layers(*, model: PreTrainedModel) -> nn.ModuleList:
+    return cast("nn.ModuleList", model.get_decoder().layers)
+
+
+def dense_mlps(*, model: PreTrainedModel) -> list[Mlp]:
+    return [cast("Mlp", layer.mlp) for layer in decoder_layers(model=model)]
 
 
 def load_samples(*, config: MoeConfig, inspect_dir: Path) -> dict[SampleSplit, list[list[int]]]:
