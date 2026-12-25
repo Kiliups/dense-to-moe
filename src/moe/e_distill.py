@@ -2,22 +2,20 @@ import math
 import random
 from collections import deque
 from collections.abc import Iterator
-from contextlib import nullcontext
-from functools import partial
+from copy import copy, deepcopy
 from itertools import islice
 from typing import Any
 
 import torch
 from torch import nn
-from torch.autograd.graph import save_on_cpu
-from torch.nn.functional import kl_div, nll_loss, pad
+from torch.nn.functional import kl_div, nll_loss
 from torch.utils.checkpoint import checkpoint
 from transformers import DynamicCache, PreTrainedModel
 
 from moe.b_replay import CHUNK
 from moe.d_router import WARMUP_SHARE, Router, routed_layers
 from moe.error import compute_logits, final_hidden_states
-from moe.utils import SampleSplit, mark_assistant_tokens
+from moe.utils import SampleSplit, decoder_layers, mark_assistant_tokens
 from shared import MoeConfig
 from utils.constants import SEED
 from utils.log import logger, terminal_progress
@@ -56,15 +54,8 @@ class LoraMoe(nn.Module):
         self.down_proj = LoraLinear(base=router.mlp.down_proj)
 
     def forward(self, hidden: torch.Tensor) -> torch.Tensor:  # noqa: PLR0917
-        if torch.is_grad_enabled():
-            return checkpoint(self._run, hidden, use_reentrant=False)
-        return self._run(hidden)
-
-    def _run(self, hidden: torch.Tensor) -> torch.Tensor:  # noqa: PLR0917
         activations = self.act_fn(self.gate_proj(hidden)) * self.up_proj(hidden)
-        weights = pad(self.router.route(hidden=hidden), (0, 1), value=1.0)
-        # Like the router's gate_neurons, but with a backward pass about ten times as fast.
-        gates = weights.index_select(-1, self.router.experts % weights.shape[-1])
+        gates = self.router.gate_neurons(weights=self.router.route(hidden=hidden))
         return self.down_proj(activations * gates.to(activations.dtype))
 
 
@@ -86,6 +77,35 @@ class ChunkCache(DynamicCache):
                 layer.keys, layer.values = layer.keys.detach(), layer.values.detach()
 
 
+class CheckpointedLayer(nn.Module):
+    """Compute a layer again in the backward pass, because the activations of all do not fit."""
+
+    def __init__(self, *, layer: nn.Module, index: int) -> None:
+        super().__init__()
+        self.layer = layer
+        self.index = index
+
+    def forward(  # noqa: PLR0917
+        self, hidden: torch.Tensor, *, cache: ChunkCache, **arguments: object
+    ) -> torch.Tensor:
+        before: Any = cache.layers[self.index]
+        is_linear = hasattr(before, "recurrent_states")
+
+        def run(hidden: torch.Tensor) -> tuple[torch.Tensor, Any]:  # noqa: PLR0917
+            # Linear attention overwrites its state in place, but both runs need the old one.
+            context = deepcopy(before) if is_linear else copy(before)
+            context.prefetch()
+            chunk_cache = copy(cache)
+            chunk_cache.layers = [context] * len(cache.layers)
+            return self.layer(hidden, cache=chunk_cache, **arguments), context
+
+        output, context = checkpoint(run, hidden, use_reentrant=False)
+        if not is_linear:
+            context.offload()
+        cache.layers[self.index] = context
+        return output
+
+
 def distill(
     *,
     model: PreTrainedModel,
@@ -100,9 +120,6 @@ def distill(
         for split in (SampleSplit.TRAIN, SampleSplit.VALIDATION)
     )
     mlps = nn.ModuleList(LoraMoe(router=router) for router in routers).train()
-    gpus = range(torch.cuda.device_count())
-    gpu_memory = sum(torch.cuda.mem_get_info(gpu)[1] for gpu in gpus)
-    replay = partial(_replay, model=model, offload=2 * model.get_memory_footprint() > gpu_memory)
     weights = {name: weight for name, weight in mlps.named_parameters() if weight.requires_grad}
     chunks = sum(math.ceil(len(tokens) / CHUNK) for tokens, _, _ in train)
     steps = config.distill_epochs * math.ceil(chunks / BATCH)
@@ -113,11 +130,15 @@ def distill(
     validation_tokens = sum(assistant.sum().item() for _, _, assistant in validation)
     rng = random.Random(SEED)  # noqa: S311
     best_kl, best_weights = math.inf, {}
+    decoder, layers = model.get_decoder(), decoder_layers(model=model)
     with routed_layers(model=model, mlps=mlps), terminal_progress() as progress:
+        decoder.layers = nn.ModuleList(
+            CheckpointedLayer(layer=layer, index=index) for index, layer in enumerate(layers)
+        )
         for epoch in range(1, config.distill_epochs + 1):
             description = f"distillation epoch {epoch}/{config.distill_epochs}"
             rng.shuffle(train)
-            replays = (replay(conversation=conversation) for conversation in train)
+            replays = (_replay(model=model, conversation=conversation) for conversation in train)
             losses = progress.track(_take_turns(replays=replays), chunks, description=description)
             for chunk, (kl, ce) in enumerate(losses, start=1):
                 ((KL_WEIGHT * kl + CE_WEIGHT * ce) / (BATCH * CHUNK)).backward()
@@ -130,7 +151,7 @@ def distill(
                 validation_losses = [
                     chunk_losses
                     for conversation in validation
-                    for chunk_losses in replay(conversation=conversation)
+                    for chunk_losses in _replay(model=model, conversation=conversation)
                 ]
             mean_losses = torch.stack(validation_losses).sum(dim=0) / validation_tokens
             validation_kl, validation_ce = mean_losses.tolist()
@@ -143,6 +164,7 @@ def distill(
             if validation_kl < best_kl:
                 best_kl = validation_kl
                 best_weights = {name: weight.detach().cpu() for name, weight in weights.items()}
+    decoder.layers = layers
     mlps.load_state_dict(best_weights, strict=False)
     torch.save(best_weights, config.data / "distilled.pt")
     return mlps
@@ -173,17 +195,16 @@ def _take_turns(*, replays: Iterator[Iterator[torch.Tensor]]) -> Iterator[torch.
 
 
 def _replay(
-    *, model: PreTrainedModel, conversation: tuple[torch.Tensor, ...], offload: bool
+    *, model: PreTrainedModel, conversation: tuple[torch.Tensor, ...]
 ) -> Iterator[torch.Tensor]:
     """Yield the summed KL and CE on the assistant tokens of each chunk."""
     decoder, device = model.get_decoder(), model.lm_head.weight.device
-    cache = ChunkCache(config=decoder.config, offloading=offload)
+    cache = ChunkCache(config=decoder.config)
     aligned = (*conversation, conversation[0].roll(-1))
     chunks = zip(*(part.split(CHUNK) for part in aligned), strict=True)
     for tokens, dense, assistant, next_tokens in chunks:
         inputs = tokens[None].to(decoder.device)
-        with save_on_cpu(pin_memory=True) if offload else nullcontext():
-            output = decoder(input_ids=inputs, cache=cache, use_cache=True)
+        output = decoder(input_ids=inputs, cache=cache, use_cache=True)
         cache.detach()
         hidden = output.last_hidden_state[0].to(device)[assistant.to(device)]
         dense_hidden = dense[assistant].to(device)

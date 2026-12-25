@@ -64,7 +64,8 @@ class Router(nn.Module):
 
     def gate_neurons(self, *, weights: torch.Tensor) -> torch.Tensor:
         # Shared neurons have index -1 and always receive weight one.
-        return pad(weights, (0, 1), value=1.0)[..., self.experts]
+        weights = pad(weights, (0, 1), value=1.0)
+        return weights.index_select(-1, self.experts % weights.shape[-1])
 
     @torch.enable_grad()
     def learn(
@@ -206,7 +207,7 @@ def train_routers(
     steps = config.router_epochs * sum(math.ceil(len(tokens) / BATCH_SIZE) for tokens in train)
     for router in routers:
         router.optimizer = torch.optim.AdamW(
-            [router.weight], lr=LEARNING_RATE, weight_decay=WEIGHT_DECAY
+            [router.weight], lr=LEARNING_RATE, weight_decay=WEIGHT_DECAY, fused=True
         )
         router.schedule = torch.optim.lr_scheduler.OneCycleLR(
             router.optimizer,

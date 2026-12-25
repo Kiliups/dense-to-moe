@@ -11,7 +11,7 @@ from transformers import PreTrainedModel
 from moe.b_replay import CHUNK, replay
 from moe.c_clustering import SHARED_EXPERT, group_members
 from moe.d_router import BATCH_SIZE, Router, mlp_activations, routed_layers
-from moe.utils import Mlp, dense_mlps, mark_assistant_tokens, tf32
+from moe.utils import Mlp, dense_mlps, mark_assistant_tokens
 from shared import MoeConfig
 from utils.log import LOG_TIME_FORMAT, terminal_progress
 
@@ -51,9 +51,8 @@ class PerfectRouter(torch.nn.Module):
         self, *, activations: torch.Tensor, expert_weights: torch.Tensor
     ) -> torch.Tensor:
         expert_activations = activations[:, self.members]
-        outputs = torch.einsum("tew,hew->teh", expert_activations, expert_weights).float()
-        with tf32():
-            return outputs @ outputs.mT
+        outputs = torch.einsum("tew,hew->teh", expert_activations, expert_weights)
+        return torch.bmm(outputs, outputs.mT, out_dtype=torch.float32)
 
     def _choose_experts(self, *, overlaps: torch.Tensor) -> torch.Tensor:
         # Each gain is the reduction in squared error from adding that expert alone.
@@ -62,10 +61,12 @@ class PerfectRouter(torch.nn.Module):
         picks = []
         for _ in range(4 * self.active_experts):
             if len(picks) == self.active_experts:
-                chosen.scatter_(1, picks.pop(0), 0)
-            remaining = gains - 2 * (overlaps @ chosen[:, :, None]).squeeze(-1)
-            best = remaining.masked_fill(chosen.bool(), -torch.inf).argmax(dim=-1, keepdim=True)
+                oldest = picks.pop(0)
+                chosen.scatter_(1, oldest, 0)
+                gains += 2 * overlaps.take_along_dim(oldest[:, :, None], dim=1)[:, 0]
+            best = gains.masked_fill(chosen.bool(), -torch.inf).argmax(dim=-1, keepdim=True)
             chosen.scatter_(1, best, 1)
+            gains -= 2 * overlaps.take_along_dim(best[:, :, None], dim=1)[:, 0]
             picks.append(best)
         return chosen.bool()
 
