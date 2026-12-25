@@ -6,8 +6,8 @@ import torch
 
 from benchmark import Benchmark
 from moe.a_calibration import Calibration
-from moe.b_replay import measure_neurons
-from moe.c_clustering import find_experts, shuffle_experts
+from moe.b_replay import cluster_neurons
+from moe.c_clustering import shuffle_experts
 from moe.d_router import JointRouter, Router, create_routers, train_routers
 from moe.e_distill import distill
 from moe.error import Evaluator, create_perfect_routers
@@ -47,9 +47,7 @@ def main() -> None:  # noqa: PLR0915
     if experts_path.exists():
         experts = torch.load(experts_path).long()
     else:
-        grams, strengths = measure_neurons(model=model, samples=train, config=config)
-        experts = find_experts(grams=grams, strengths=strengths, config=config)
-        del grams  # about 78 GB of CPU memory
+        experts = cluster_neurons(model=model, samples=train, config=config)
         torch.save(experts.short(), experts_path)
     evaluator = Evaluator(model=model, samples=test, config=config)
     for name, groups in (

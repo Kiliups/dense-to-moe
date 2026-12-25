@@ -9,10 +9,10 @@ dependencies = [
     "inspect-ai>=0.3.298",
     "inspect-evals>=0.30.0",
     "inspect-harbor>=1.0.1",
+    "numpy>=2.3.5",
     "openai>=3.76.1",
     "python-dotenv>=1.2.4",
     "rich>=15.0.0",
-    "scikit-learn>=1.10.0",
 ]
 
 [project.optional-dependencies]

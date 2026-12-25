@@ -67,21 +67,21 @@ class Router(nn.Module):
         weights = pad(weights, (0, 1), value=1.0)
         return weights.index_select(-1, self.experts % weights.shape[-1])
 
-    @torch.enable_grad()
     def learn(
         self,
         *,
         activations: torch.Tensor,  # noqa: ARG002  # used by the joint router
         weights: torch.Tensor,  # noqa: ARG002  # used by the joint router
-        remaining: torch.Tensor,
+        gates: torch.Tensor,
+        overlaps: torch.Tensor,
         loss_scale: torch.Tensor,
     ) -> None:
-        # Release this layer's graph before replaying the next layer.
-        (loss_scale * remaining.square().sum(-1)).sum().backward()
+        # The gradient of the squared error, without a backward pass through the MLP.
+        gates.backward(-2 * loss_scale[..., None] * overlaps)
 
     def forward(self, hidden: torch.Tensor) -> torch.Tensor:  # noqa: PLR0917
         size = BATCH_SIZE if self.training else hidden.shape[1]
-        token_weights = next(self.token_weights).to(hidden.device)
+        token_weights = next(self.token_weights).to(hidden.device, non_blocking=True)
         batches = zip(hidden.split(size, dim=1), token_weights.split(size), strict=True)
         outputs = [self.approximate(hidden=batch, token_weights=part) for batch, part in batches]
         return torch.cat(outputs, dim=1)
@@ -93,17 +93,17 @@ class Router(nn.Module):
         with torch.set_grad_enabled(self.training):
             weights = self.route(hidden=hidden.detach())
             gates = self.gate_neurons(weights=weights)
-            output = linear(
-                activations * gates.to(activations.dtype), self.mlp.down_proj.weight.detach()
-            )
-            remaining = target - output.float()
+        output = self.mlp.down_proj(activations * gates.to(activations.dtype))
+        remaining = target - output.float()
         target_energy = target.square().sum(-1).clamp_min(1e-12)
         loss = remaining.square().sum(-1) / target_energy
         if self.training:
+            directions = remaining.to(output.dtype) @ self.mlp.down_proj.weight
             self.learn(
                 activations=activations,
                 weights=weights,
-                remaining=remaining,
+                gates=gates,
+                overlaps=activations.float() * directions,
                 # Dividing by the batch's total weight would cancel it in batches of one role.
                 loss_scale=token_weights / target_energy / loss.numel(),
             )
@@ -112,7 +112,7 @@ class Router(nn.Module):
             self.schedule.step()
         # The evaluator passes one column of weights per role to sum their errors separately.
         self.error += loss.sqrt()[0] @ token_weights
-        return output.detach()
+        return output
 
 
 class JointRouter(Router):
@@ -133,19 +133,21 @@ class JointRouter(Router):
         *,
         activations: torch.Tensor,
         weights: torch.Tensor,
-        remaining: torch.Tensor,
+        gates: torch.Tensor,
+        overlaps: torch.Tensor,
         loss_scale: torch.Tensor,
     ) -> None:
         super().learn(
-            activations=activations, weights=weights, remaining=remaining, loss_scale=loss_scale
+            activations=activations,
+            weights=weights,
+            gates=gates,
+            overlaps=overlaps,
+            loss_scale=loss_scale,
         )
         # Add up how each neuron would change the loss in each expert, compared to being off.
-        output_weights = self.mlp.down_proj.weight
-        directions = remaining[0].to(output_weights.dtype) @ output_weights
-        overlaps = activations[0].float() * directions.float()
         energies = activations[0].float().square() * self.weight_energy
         # Without the neuron, the remaining error would also contain its current output.
-        overlaps += energies * self.gate_neurons(weights=weights)[0]
+        overlaps = overlaps[0] + energies * gates[0]
         scale = loss_scale[0, :, None]
         # The last column is the shared expert, which index -1 selects.
         weights = pad(weights[0], (0, 1), value=1.0)

@@ -5,6 +5,7 @@ import torch
 from torch.nn.functional import normalize
 from transformers import DynamicCache, PreTrainedModel
 
+from moe.c_clustering import find_experts
 from moe.utils import decoder_layers, dense_mlps, tf32, weigh_tokens
 from shared import MoeConfig
 from utils.log import logger, terminal_progress
@@ -38,7 +39,7 @@ class ContributionGram:
         activations = inputs[0][0]
         direction = normalize(output[0].float(), dim=-1).to(activations.dtype)
         contributions = activations.float() * (direction @ projection.weight).float()
-        weights = next(self.token_weights).to(contributions.device)
+        weights = next(self.token_weights).to(contributions.device, non_blocking=True)
         # Without squaring, neurons that matter on many tokens outrank those with a few peaks.
         strengths = activations.float().abs() * self.weight_norms
         self.strengths += weights @ (strengths / output[0].float().norm(dim=-1, keepdim=True))
@@ -51,13 +52,14 @@ class ContributionGram:
 
     def finish(self) -> torch.Tensor:
         self.hook.remove()
-        return (self.gram.triu() + self.gram.triu(diagonal=1).T).cpu()
+        self.gram.triu_()
+        return self.gram.add_(self.gram.triu(diagonal=1).T)
 
 
 @torch.inference_mode()
-def measure_neurons(
+def cluster_neurons(
     *, model: PreTrainedModel, samples: list[list[int]], config: MoeConfig
-) -> tuple[list[torch.Tensor], list[torch.Tensor]]:
+) -> torch.Tensor:
     decoder = model.get_decoder()
     device = decoder.device
     layers, mlps = decoder_layers(model=model), dense_mlps(model=model)
@@ -78,7 +80,7 @@ def measure_neurons(
         for tokens in samples
     ]
     token_weights = weigh_tokens(config=config, samples=samples)
-    grams, strengths = [], []
+    experts = []
 
     with terminal_progress() as progress:
         bar = progress.add_task("replaying", total=len(layers) * sum(map(len, samples)))
@@ -94,15 +96,18 @@ def measure_neurons(
                     recorder.token_weights = iter(weights.split(CHUNK))
                 cache = DynamicCache(config=decoder.config)
                 for position, chunk in enumerate(chunks):
-                    output = decoder(inputs_embeds=chunk.to(device), cache=cache, use_cache=True)
-                    chunks[position] = output.last_hidden_state.cpu()
+                    inputs = chunk.to(device, non_blocking=True)
+                    output = decoder(inputs_embeds=inputs, cache=cache, use_cache=True)
+                    chunks[position] = output.last_hidden_state.to("cpu", non_blocking=True)
                     progress.advance(bar, len(recorders) * chunk.shape[1])
-            grams += [recorder.finish() for recorder in recorders]
-            strengths += [recorder.strengths.cpu() for recorder in recorders]
-            recorder = recorders = None  # free the GPU memory before the next pass
+            grams = [recorder.finish() for recorder in recorders]
+            strengths = [recorder.strengths for recorder in recorders]
+            # This also waits until the outputs have arrived in CPU memory.
+            experts.append(find_experts(grams=grams, strengths=strengths, config=config))
+            grams = recorder = recorders = None  # free the GPU memory before the next pass
 
     for index, attention in enumerate(attentions):
         attention.layer_idx = index
     decoder.layers, decoder.config.layer_types, decoder.norm = layers, layer_types, norm
-    logger.info("replayed all %d layers", len(layers))
-    return grams, strengths
+    logger.info("replayed and clustered all %d layers", len(layers))
+    return torch.cat(experts)
