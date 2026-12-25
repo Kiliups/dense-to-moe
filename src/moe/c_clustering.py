@@ -34,6 +34,10 @@ def shuffle_experts(*, experts: torch.Tensor) -> torch.Tensor:
     return shuffled
 
 
+def group_members(*, experts: torch.Tensor, count: int) -> torch.Tensor:
+    return experts.argsort()[(experts == SHARED_EXPERT).sum() :].view(count, -1)
+
+
 def _cluster_layer(
     *, gram: torch.Tensor, strengths: torch.Tensor, config: MoeConfig
 ) -> torch.Tensor:
@@ -47,7 +51,7 @@ def _cluster_layer(
     experts = _start_experts(similarity=similarity, config=config)
 
     similarity.fill_diagonal_(0)
-    rounds = _pair_rounds(count=config.experts, device=gram.device)
+    rounds = pair_rounds(count=config.experts, device=gram.device)
     improved = True
     while improved:
         improved = False
@@ -73,7 +77,7 @@ def _start_experts(*, similarity: torch.Tensor, config: MoeConfig) -> torch.Tens
     return torch.stack(experts)
 
 
-def _pair_rounds(*, count: int, device: torch.device) -> list[tuple[torch.Tensor, torch.Tensor]]:
+def pair_rounds(*, count: int, device: torch.device) -> list[tuple[torch.Tensor, torch.Tensor]]:
     """Cover every pair of experts once, with each expert at most once per round."""
     first = torch.arange(count, device=device)
     rounds = []

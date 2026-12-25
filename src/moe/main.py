@@ -8,6 +8,7 @@ from moe.a_calibration import Calibration
 from moe.b_replay import measure_neurons
 from moe.c_clustering import find_experts, shuffle_experts
 from moe.d_router import create_routers, train_routers
+from moe.e_joint import JointRouter
 from moe.error import Evaluator, create_perfect_routers
 from moe.utils import (
     STAGE_RESULTS,
@@ -63,6 +64,13 @@ def main() -> None:
         train_routers(model=model, routers=routers, samples=samples, config=config)
         torch.save(weights.state_dict(), routers_path)
     evaluator.measure(name="Learned router", routers=routers)
+
+    # The joint routers start and train like the learned router, so the scores are comparable.
+    routers = create_routers(model=model, experts=experts, config=config, kind=JointRouter)
+    train_routers(model=model, routers=routers, samples=samples, config=config)
+    moved = torch.stack([router.experts.cpu() for router in routers]) != experts
+    logger.info("joint training moved %.1f%% of all neurons", 100 * moved.float().mean().item())
+    evaluator.measure(name="Joint groups", routers=routers)
     logger.info("total time: %s", timedelta(seconds=round(time.monotonic() - started)))
 
 

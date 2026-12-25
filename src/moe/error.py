@@ -7,7 +7,7 @@ from torch.nn.functional import kl_div, linear, nll_loss
 from transformers import PreTrainedModel
 
 from moe.b_replay import CHUNK, replay
-from moe.c_clustering import SHARED_EXPERT
+from moe.c_clustering import SHARED_EXPERT, group_members
 from moe.d_router import Router, mlp_activations, routed_layers
 from moe.utils import mark_assistant_tokens
 from shared import MoeConfig
@@ -23,8 +23,7 @@ class PerfectRouter(torch.nn.Module):
         self.experts = experts
         self.shared = experts == SHARED_EXPERT
         self.active_experts = config.active_experts
-        routed_neurons = experts.argsort()[self.shared.sum() :]
-        self.members = routed_neurons.view(config.experts, config.expert_width)
+        self.members = group_members(experts=experts, count=config.experts)
         self.error = torch.zeros(2, device=experts.device)
         self.token_weights: Iterator[torch.Tensor] = iter(())
 

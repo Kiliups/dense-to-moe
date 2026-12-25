@@ -10,7 +10,7 @@ from torch.nn.functional import linear, pad
 from transformers import PreTrainedModel
 
 from moe.b_replay import CHUNK, replay
-from moe.c_clustering import SHARED_EXPERT
+from moe.c_clustering import SHARED_EXPERT, group_members
 from moe.utils import SampleSplit, weigh_tokens
 from shared import MoeConfig
 from utils import SEED
@@ -42,6 +42,7 @@ class Router(nn.Module):
         weight = gate.new_zeros(config.experts, gate.shape[1], dtype=torch.float32)
         weight.index_add_(0, experts[routed], gate[routed].float())
         self.weight = nn.Parameter(weight / config.expert_width)
+        self.group_neurons()
 
     def route(self, *, hidden: torch.Tensor) -> torch.Tensor:
         logits = linear(hidden.float(), self.weight)
@@ -54,26 +55,59 @@ class Router(nn.Module):
         soft = logits.softmax(-1) * self.active
         return hard + (soft - soft.detach())
 
+    def group_neurons(self) -> None:
+        """Store how much the output weights overlap within each expert."""
+        self.members = group_members(experts=self.experts, count=len(self.weight))
+        output_weights = self.mlp.down_proj.weight.detach().float().T[self.members]
+        self.neuron_overlaps = output_weights @ output_weights.mT
+
+    def gate_neurons(self, *, weights: torch.Tensor) -> torch.Tensor:
+        # Shared neurons have index -1 and always receive weight one.
+        return pad(weights, (0, 1), value=1.0)[..., self.experts]
+
+    @torch.enable_grad()
+    def learn(
+        self,
+        *,
+        activations: torch.Tensor,
+        weights: torch.Tensor,
+        remaining: torch.Tensor,
+        loss_scale: torch.Tensor,
+    ) -> None:
+        """Teach each score how switching its expert on or off would change the error."""
+        expert_activations = activations[0][:, self.members].float().transpose(0, 1)
+        energies = (expert_activations @ self.neuron_overlaps * expert_activations).sum(-1).T
+        # The gradient alone misses each expert's own energy. With it, active experts learn from
+        # being switched off and the others from joining with weight one.
+        own = torch.where(weights > 0, weights, -1.0).detach() * energies
+        squared_error = remaining.square().sum(-1)
+        # Release this layer's graph before replaying the next layer.
+        (loss_scale * (squared_error - (own * weights).sum(-1))).sum().backward()
+
     @torch.no_grad()
     def forward(self, hidden: torch.Tensor) -> torch.Tensor:  # noqa: PLR0917
         activations = mlp_activations(mlp=self.mlp, hidden=hidden)
         target = self.mlp.down_proj(activations).float()
         with torch.set_grad_enabled(self.training):
             weights = self.route(hidden=hidden.detach())
-            # Shared neurons have index -1 and always receive weight one.
-            gates = pad(weights, (0, 1), value=1.0)[..., self.experts]
+            gates = self.gate_neurons(weights=weights)
             output = linear(
                 activations * gates.to(activations.dtype), self.mlp.down_proj.weight.detach()
             )
-            squared_error = (output.float() - target).square().sum(-1)
-            loss = squared_error / target.square().sum(-1).clamp_min(1e-12)
-            token_weights = next(self.token_weights).to(loss.device)
-            if self.training:
-                # Release this layer's graph before replaying the next layer.
+            remaining = target - output.float()
+        target_energy = target.square().sum(-1).clamp_min(1e-12)
+        loss = remaining.square().sum(-1) / target_energy
+        token_weights = next(self.token_weights).to(loss.device)
+        if self.training:
+            self.learn(
+                activations=activations,
+                weights=weights,
+                remaining=remaining,
                 # Dividing by the batch's total weight would cancel it in batches of one role.
-                (token_weights * loss).mean().backward()
+                loss_scale=token_weights / target_energy / loss.numel(),
+            )
         # The evaluator passes one column of weights per role to sum their errors separately.
-        self.error += loss.detach().sqrt()[0] @ token_weights
+        self.error += loss.sqrt()[0] @ token_weights
         return output.detach()
 
 
@@ -91,10 +125,14 @@ def routed_layers(*, model: PreTrainedModel, mlps: Sequence[nn.Module]) -> Itera
 
 
 def create_routers(
-    *, model: PreTrainedModel, experts: torch.Tensor, config: MoeConfig
+    *,
+    model: PreTrainedModel,
+    experts: torch.Tensor,
+    config: MoeConfig,
+    kind: type[Router] = Router,
 ) -> list[Router]:
     return [
-        Router(mlp=layer.mlp, experts=assignments, config=config)
+        kind(mlp=layer.mlp, experts=assignments, config=config)
         for layer, assignments in zip(model.get_decoder().layers, experts, strict=True)
     ]
 
@@ -125,7 +163,7 @@ def train_routers(
         for split in (train, samples[SampleSplit.VALIDATION])
     )
     rng = random.Random(SEED)  # noqa: S311
-    best_error, best_epoch, best_weights = math.inf, 0, []
+    best_error, best_epoch, best_routers = math.inf, 0, []
     with routed_layers(model=model, mlps=routers), terminal_progress() as progress:
         for epoch in range(1, config.router_epochs + 1):
             rng.shuffle(conversations)
@@ -151,10 +189,13 @@ def train_routers(
             )
             if validation_error < best_error:
                 best_error, best_epoch = validation_error, epoch
-                best_weights = [router.weight.clone() for router in routers]
+                best_routers = [
+                    (router.weight.clone(), router.experts.clone()) for router in routers
+                ]
     logger.info("keeping the routers of epoch %d", best_epoch)
-    for router, weight in zip(routers, best_weights, strict=True):
+    for router, (weight, experts) in zip(routers, best_routers, strict=True):
         router.weight.copy_(weight)
+        router.experts.copy_(experts)
 
 
 def _validate(
