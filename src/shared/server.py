@@ -10,6 +10,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from urllib.request import urlopen
 
+from shared.architecture import MUSE_GLIMMER
 from shared.config import Config
 from utils.log import logger, open_log
 
@@ -71,8 +72,11 @@ def _is_ready() -> bool:
 
 
 def _build_command(*, config: Config) -> list[str]:
+    launcher = ["vllm"]
+    if config.architecture is MUSE_GLIMMER:
+        launcher = ["python", "-m", "muse_moe"]
     command = [
-        "vllm",
+        *launcher,
         "serve",
         config.model,
         "--served-model-name",
@@ -103,7 +107,7 @@ def _build_command(*, config: Config) -> list[str]:
     if config.tensor_parallel > 1:
         # Splitting an expert across four GPUs would cut its 64-neuron scale groups.
         model = json.loads((Path(config.model) / "config.json").read_text())
-        if model.get("model_type") == "qwen3_5_moe":
+        if "num_experts" in model.get("text_config", {}):
             command.append("--enable-expert-parallel")
     command += ["--override-generation-config", json.dumps({"min_p": config.min_p})]
     if config.draft is not None:

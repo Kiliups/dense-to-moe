@@ -77,11 +77,12 @@ def main() -> None:
     mlps = distill(model=model, routers=routers, samples=samples, config=config)
     evaluator.measure(name="Distilled", mlps=mlps)
 
+    mtp = None
     if config.architecture is QWEN:
         mtp = tune_mtp(model=model, mlps=mlps, samples=train, config=config)
-        quantize(model=model, mlps=mlps, samples=samples[SampleSplit.VALIDATION])
-        evaluator.measure(name="INT4", mlps=mlps)
-        export(model=model, mlps=mlps, mtp=mtp, config=config)
+    quantize(model=model, mlps=mlps, samples=samples[SampleSplit.VALIDATION])
+    evaluator.measure(name="INT4", mlps=mlps)
+    export(model=model, mlps=mlps, mtp=mtp, config=config)
     logger.info("total time: %s", timedelta(seconds=round(time.monotonic() - started)))
 
 

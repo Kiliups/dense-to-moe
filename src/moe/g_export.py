@@ -17,6 +17,7 @@ from transformers import AutoTokenizer, PreTrainedModel
 from moe.d_router import routed_layers
 from moe.e_distill import LoraMoe
 from shared import MoeConfig
+from shared.architecture import QWEN
 from utils.log import logger
 
 PREFIX = "model.language_model"
@@ -30,7 +31,7 @@ SCHEME = QuantizationScheme(
 )
 INT4 = QuantizationConfig(
     config_groups={"group_0": SCHEME},
-    ignore=["lm_head", "re:.*in_proj_[ab]$", "re:.*visual.*", "re:.*mtp.*"],
+    ignore=["lm_head", "re:.*in_proj_[ab]$", "re:.*vis(ual|ion).*", "re:.*mtp.*"],
     format="pack-quantized",
     quantization_status="compressed",
 )
@@ -125,12 +126,16 @@ def _write_config(*, path: Path, config: MoeConfig) -> None:
         "moe_intermediate_size": config.expert_width,
         "shared_expert_intermediate_size": text["intermediate_size"] - routed_neurons,
     }
-    model |= {
-        "architectures": ["Qwen3_5MoeForConditionalGeneration"],
-        "model_type": "qwen3_5_moe",
-    }
-    model["vision_config"]["model_type"] = "qwen3_5_moe_vision"
-    text["model_type"] = "qwen3_5_moe_text"
+    if config.architecture is QWEN:
+        model |= {
+            "architectures": ["Qwen3_5MoeForConditionalGeneration"],
+            "model_type": "qwen3_5_moe",
+        }
+        model["vision_config"]["model_type"] = "qwen3_5_moe_vision"
+        text["model_type"] = "qwen3_5_moe_text"
+    else:
+        model["architectures"] = ["MuseGlimmerMoeForConditionalGeneration"]
+        text["hidden_act"] = "silu"
     model["quantization_config"] = INT4.model_dump(mode="json", exclude_none=True)
     path.write_text(json.dumps(model, indent=2))
 
