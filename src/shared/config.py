@@ -64,7 +64,7 @@ class MoeConfig(TaskConfig):
     train_tokens: int
     assistant_weight: float  # relative to prompt and tool output tokens
     router_epochs: int
-    layer_epochs: int
+    joint_routers: bool
     distill_epochs: int
     benchmark_samples: dict[str, str | int] | None = None  # per task, after the INT4 export
 

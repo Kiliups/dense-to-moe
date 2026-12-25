@@ -17,6 +17,7 @@ dependencies = [
 
 [project.optional-dependencies]
 sm80 = [
+    "llmcompressor==0.15.0",
     "vllm>=0.35.0",
     "causal-conv1d==1.7.0",
     "flash-linear-attention>=0.6.2",
@@ -28,6 +29,9 @@ dev = [
     "torch",
     "transformers>=5.25.1",
 ]
+
+[tool.uv]
+override-dependencies = ["transformers>=5.25.1,<5.26"]
 
 # causal-conv1d has no wheel for our torch, so it compiles against the runtime torch.
 [tool.uv.extra-build-dependencies]

@@ -12,6 +12,9 @@ resolution-markers = [
     "platform_machine != 's390x' and sys_platform != 'darwin' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 
+[manifest]
+overrides = [{ name = "transformers", specifier = ">=5.25.1,<5.26" }]
+
 [[manifest.dependency-metadata]]
 name = "causal-conv1d"
 version = "1.7.0"
@@ -227,6 +230,27 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/9a/8e/82a0fe20a541c03148528be8cac2408564a6c9a0cc7e9171802bc1d26985/attrs-26.1.0.tar.gz", hash = "sha256:d03ceb89cb322a8fd706d4fb91940737b6642aa36998fe130a9bc96c985eff32", size = 952055, upload-time = "2026-03-19T14:22:25.026Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/64/b4/17d4b0b2a2dc85a6df63d1157e028ed19f90d4cd97c36717afef2bc2f395/attrs-26.1.0-py3-none-any.whl", hash = "sha256:c647aa4a12dfbad9333ca4e71fe62ddc36f4e63b2d260a37a8b83d2f043ac309", size = 67548, upload-time = "2026-03-19T14:22:23.645Z" },
+]
+
+[[package]]
+name = "auto-round"
+version = "0.17.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "accelerate" },
+    { name = "datasets" },
+    { name = "filelock" },
+    { name = "numpy" },
+    { name = "py-cpuinfo" },
+    { name = "pydantic" },
+    { name = "requests" },
+    { name = "torch" },
+    { name = "tqdm" },
+    { name = "transformers" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/03/c2/c0bc38a5da01c39da945256d924baf0c0ae467012406f9d4e84b710b6fa1/auto_round-0.17.0.tar.gz", hash = "sha256:a3fdc5b77712abc2301b757d73d8eb602444ddde41f2c8548b84ecc3f3846263", size = 1582326, upload-time = "2026-11-26T10:00:41.458Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/8d/ba/f1f433edab40f7b8743484875b549baa52961bb74e597924c1043ff31b8d/auto_round-0.17.0-py3-none-any.whl", hash = "sha256:6a2da68eff5d8f5b3a547755708a80c7f1cb8f07b2c9dc835d27aab8a5cf01f3", size = 1948166, upload-time = "2026-11-26T10:00:39.701Z" },
 ]
 
 [[package]]
@@ -1521,6 +1545,30 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/51/b9/dc76d7716e04dc7b3427cae52eaa32bd20771382d4d1dd9f4538a9dd2086/llguidance-1.7.6-cp39-abi3-manylinux_2_31_aarch64.whl", hash = "sha256:e70fa25ed550c2b50c2fd70baa9e2808b4ecb859d01e453bd5459aff62ba38c3", size = 2899993, upload-time = "2026-06-03T20:13:13.563Z" },
     { url = "https://files.pythonhosted.org/packages/1a/64/d74336f22242ef94356a456057d4ff1be7c1bc9c7dbc867171c6982a5512/llguidance-1.7.6-cp39-abi3-manylinux_2_31_x86_64.whl", hash = "sha256:ceec951d29a74309984e3be0fe7f5f56c1362434cd937abd517b259a60908b1e", size = 3074809, upload-time = "2026-06-03T20:13:15.498Z" },
     { url = "https://files.pythonhosted.org/packages/49/37/99d700f0e2c83acf25a8d8946b2bee9f5eac47bc530bfbd53ba3126c667f/llguidance-1.7.6-cp39-abi3-win_amd64.whl", hash = "sha256:ace7e81cd31950a87186356ab24bd7f75fbc10a05ca9d9f7f8748f931963f763", size = 2879207, upload-time = "2026-06-03T20:13:23.341Z" },
+]
+
+[[package]]
+name = "llmcompressor"
+version = "0.15.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "accelerate" },
+    { name = "auto-round" },
+    { name = "compressed-tensors" },
+    { name = "datasets" },
+    { name = "loguru" },
+    { name = "numpy" },
+    { name = "nvidia-ml-py" },
+    { name = "pillow" },
+    { name = "pyyaml" },
+    { name = "requests" },
+    { name = "torch" },
+    { name = "tqdm" },
+    { name = "transformers" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/09/98/871afc4ab100053c319f6d2e1156b26cd4856eebf022330f28436f116b26/llmcompressor-0.15.0.tar.gz", hash = "sha256:e11740c5b35bb53da3797200871ce8f25dc5308e047ff95bf5ffbe53cf34a785", size = 3230936, upload-time = "2026-10-28T23:43:59.993Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/41/70/874bc36d8d4fdd7c67de99acdd9770ee18e0ce3176f69730b1eb9e69b2d1/llmcompressor-0.15.0-py3-none-any.whl", hash = "sha256:14ec067298bebeb1c8824b6ef5b44cf872a57f4326fbf35848a4c83093e52292", size = 433002, upload-time = "2026-10-28T23:43:57.906Z" },
 ]
 
 [[package]]
@@ -3005,6 +3053,7 @@ dependencies = [
 sm80 = [
     { name = "causal-conv1d" },
     { name = "flash-linear-attention" },
+    { name = "llmcompressor" },
     { name = "vllm" },
 ]
 
@@ -3024,6 +3073,7 @@ requires-dist = [
     { name = "inspect-ai", specifier = ">=0.3.298" },
     { name = "inspect-evals", specifier = ">=0.30.0" },
     { name = "inspect-harbor", specifier = ">=1.0.1" },
+    { name = "llmcompressor", marker = "extra == 'sm80'", specifier = "==0.15.0" },
     { name = "openai", specifier = ">=3.76.1" },
     { name = "python-dotenv", specifier = ">=1.2.4" },
     { name = "rich", specifier = ">=15.0.0" },

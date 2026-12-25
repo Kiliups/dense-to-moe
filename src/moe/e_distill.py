@@ -7,14 +7,14 @@ from typing import Any
 
 import torch
 from torch import nn
-from torch.nn.functional import kl_div, nll_loss
+from torch.nn.functional import kl_div, nll_loss, pad
 from torch.utils.checkpoint import checkpoint
 from transformers import DynamicCache, PreTrainedModel
 
 from moe.b_replay import CHUNK
 from moe.d_router import WARMUP_SHARE, Router, routed_layers
 from moe.error import compute_logits, final_hidden_states
-from moe.utils import SampleSplit, mark_assistant_tokens, tf32
+from moe.utils import SampleSplit, mark_assistant_tokens
 from shared import MoeConfig
 from utils.constants import SEED
 from utils.log import logger, terminal_progress
@@ -37,9 +37,8 @@ class LoraLinear(nn.Module):
         nn.init.zeros_(self.up.weight)
 
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:  # noqa: PLR0917
-        with tf32():
-            correction = self.up(self.down(inputs.float()))
-        return self.base(inputs) + correction.to(inputs.dtype)
+        with torch.autocast(inputs.device.type, dtype=inputs.dtype):
+            return self.base(inputs) + self.up(self.down(inputs))
 
 
 class LoraMoe(nn.Module):
@@ -55,7 +54,9 @@ class LoraMoe(nn.Module):
 
     def forward(self, hidden: torch.Tensor) -> torch.Tensor:  # noqa: PLR0917
         activations = self.act_fn(self.gate_proj(hidden)) * self.up_proj(hidden)
-        gates = self.router.gate_neurons(weights=self.router.route(hidden=hidden))
+        weights = pad(self.router.route(hidden=hidden), (0, 1), value=1.0)
+        # Like the router's gate_neurons, but with a backward pass about ten times as fast.
+        gates = weights.index_select(-1, self.router.experts % weights.shape[-1])
         return self.down_proj(activations * gates.to(activations.dtype))
 
 
@@ -108,8 +109,7 @@ def distill(
             replays = (_replay(model=model, conversation=conversation) for conversation in train)
             losses = progress.track(_take_turns(replays=replays), chunks, description=description)
             for chunk, (kl, ce) in enumerate(losses, start=1):
-                with tf32():
-                    ((KL_WEIGHT * kl + CE_WEIGHT * ce) / (BATCH * CHUNK)).backward()
+                ((KL_WEIGHT * kl + CE_WEIGHT * ce) / (BATCH * CHUNK)).backward()
                 if chunk % BATCH == 0 or chunk == chunks:
                     nn.utils.clip_grad_norm_(weights.values(), max_norm=1.0)
                     optimizer.step()

@@ -6,8 +6,8 @@ min_p = 0.0
 train_tokens = 4_194_304
 assistant_weight = 2.0
 
+joint_routers = true
 router_epochs = 2
-layer_epochs = 2
 distill_epochs = 2
 
 [models.qwen-27b]

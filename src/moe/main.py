@@ -7,10 +7,10 @@ import torch
 from moe.a_calibration import Calibration
 from moe.b_replay import measure_neurons
 from moe.c_clustering import find_experts, shuffle_experts
-from moe.d_router import create_routers, train_routers
-from moe.e_joint import JointRouter
+from moe.d_router import JointRouter, Router, create_routers, train_routers
+from moe.e_distill import distill
 from moe.error import Evaluator, create_perfect_routers
-from moe.f_distill import distill
+from moe.f_export import export, quantize
 from moe.utils import (
     STAGE_RESULTS,
     SampleSplit,
@@ -21,6 +21,7 @@ from moe.utils import (
     reuse_results,
 )
 from shared import MoeConfig, load_config
+from shared.architecture import QWEN
 from utils.log import logger
 
 
@@ -56,25 +57,29 @@ def main() -> None:
         perfect = create_perfect_routers(model=model, experts=groups, config=config)
         evaluator.measure(name=name, mlps=perfect)
 
-    routers = create_routers(model=model, experts=experts, config=config)
-    weights = torch.nn.ParameterList(router.weight for router in routers)
+    kind = JointRouter if config.joint_routers else Router
+    routers = create_routers(model=model, experts=experts, config=config, kind=kind)
     routers_path = config.log / STAGE_RESULTS[Stage.ROUTERS]
     if routers_path.exists():
-        weights.load_state_dict(torch.load(routers_path, map_location="cpu"))
+        states = torch.load(routers_path, map_location="cpu")
+        for router, state in zip(routers, states, strict=True):
+            router.load_state_dict(state, strict=False)
     else:
         train_routers(model=model, routers=routers, samples=samples, config=config)
-        torch.save(weights.state_dict(), routers_path)
+        states = [{"weight": router.weight, "experts": router.experts} for router in routers]
+        torch.save(states, routers_path)
+    if config.joint_routers:
+        moved = torch.stack([router.experts.cpu() for router in routers]) != experts
+        logger.info("joint training moved %.1f%% of all neurons", 100 * moved.float().mean().item())
     evaluator.measure(name="Learned router", mlps=routers)
-
-    # The joint routers start and train like the learned router, so the scores are comparable.
-    joint_routers = create_routers(model=model, experts=experts, config=config, kind=JointRouter)
-    train_routers(model=model, routers=joint_routers, samples=samples, config=config)
-    moved = torch.stack([router.experts.cpu() for router in joint_routers]) != experts
-    logger.info("joint training moved %.1f%% of all neurons", 100 * moved.float().mean().item())
-    evaluator.measure(name="Joint groups", mlps=joint_routers)
 
     mlps = distill(model=model, routers=routers, samples=samples, config=config)
     evaluator.measure(name="Distilled", mlps=mlps)
+
+    if config.architecture is QWEN:
+        quantize(model=model, mlps=mlps, samples=samples[SampleSplit.VALIDATION])
+        evaluator.measure(name="INT4", mlps=mlps)
+        export(model=model, mlps=mlps, config=config)
     logger.info("total time: %s", timedelta(seconds=round(time.monotonic() - started)))
 
 
