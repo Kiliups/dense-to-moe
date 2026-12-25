@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import cast
 
 import torch
+from huggingface_hub.utils import disable_progress_bars
 from inspect_ai.log import EvalLogInfo, EvalSample, list_eval_logs, read_eval_log_samples
 from torch import nn
 from transformers import AutoConfig, AutoTokenizer, PreTrainedModel
@@ -96,6 +97,7 @@ def tf32() -> Iterator[None]:
 
 def load_model(*, config: MoeConfig) -> PreTrainedModel:
     os.environ["PYTORCH_ALLOC_CONF"] = "expandable_segments:True"
+    disable_progress_bars()
     return config.architecture.auto_class.from_pretrained(
         config.model,
         dtype=torch.bfloat16,

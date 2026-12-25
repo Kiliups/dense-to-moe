@@ -11,6 +11,7 @@ from llmcompressor import oneshot
 from llmcompressor.modifiers.gptq import GPTQModifier
 from safetensors.torch import load_file
 from torch import nn
+from torch.fx import _symbolic_trace
 from torch.utils.data import DataLoader
 from transformers import AutoTokenizer, PreTrainedModel
 
@@ -53,8 +54,9 @@ def quantize(*, model: PreTrainedModel, mlps: nn.ModuleList, samples: list[list[
             tokenizer=AutoTokenizer.from_pretrained(model.name_or_path),
             dataset=DataLoader(windows, batch_size=None),
             recipe=recipe,
-            clear_sparse_session=True,  # it would keep the model on the GPU
+            clear_sparse_session=True,
         )
+        _symbolic_trace._wrapped_fns_to_patch.clear()  # noqa: SLF001
         dispatch_model(model)
 
 

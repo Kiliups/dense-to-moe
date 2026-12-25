@@ -6,7 +6,11 @@ from safetensors import safe_open
 from torch import nn
 from torch.nn.functional import kl_div
 from transformers import PreTrainedModel
-from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5DecoderLayer, Qwen3_5RMSNorm
+from transformers.models.qwen3_5.modeling_qwen3_5 import (
+    Qwen3_5DecoderLayer,
+    Qwen3_5RMSNorm,
+    Qwen3_5TextRotaryEmbedding,
+)
 
 from moe.b_replay import CHUNK, ContributionGram
 from moe.c_clustering import find_experts
@@ -24,9 +28,8 @@ class MtpHead(nn.Module):
 
     def __init__(self, *, model: PreTrainedModel, source: Path) -> None:
         super().__init__()
-        decoder = model.get_decoder()
-        text = decoder.config
-        self.rotary = decoder.rotary_emb
+        text = model.get_decoder().config
+        self.rotary = Qwen3_5TextRotaryEmbedding(text)
         with torch.device("meta"):
             self.pre_fc_norm_embedding = Qwen3_5RMSNorm(text.hidden_size, eps=text.rms_norm_eps)
             self.pre_fc_norm_hidden = Qwen3_5RMSNorm(text.hidden_size, eps=text.rms_norm_eps)
@@ -112,7 +115,7 @@ def _compute_kl(
 ) -> torch.Tensor:
     """Compare the head's guess for the token after next with the model's own prediction."""
     tokens, hidden, written = (part.to(model.lm_head.weight.device) for part in window)
-    embeddings = model.get_input_embeddings()(tokens[1:])
+    embeddings = model.get_input_embeddings()(tokens[1:]).to(hidden.device)
     draft = head(hidden=hidden[:-1], next_embeddings=embeddings)[written[1:]]
     with torch.no_grad():
         target = compute_logits(model=model, hidden=hidden[1:][written[1:]]).log_softmax(dim=-1)
