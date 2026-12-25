@@ -3,6 +3,8 @@ import logging
 import re
 import subprocess
 import sys
+import time
+from datetime import timedelta
 from functools import cache
 from pathlib import Path
 from typing import IO, Any, TextIO, cast
@@ -47,6 +49,11 @@ class _Tee:
 
     def __getattr__(self, name: str) -> Any:  # noqa: ANN401, PLR0917
         return getattr(self._stream, name)
+
+
+def log_total_time(*, started: float, stage: str) -> None:
+    elapsed = timedelta(seconds=round(time.monotonic() - started))
+    logger.info("total time after %s: %s", stage, elapsed)
 
 
 def terminal_progress() -> Progress:

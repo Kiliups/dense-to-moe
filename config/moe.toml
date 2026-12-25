@@ -38,10 +38,10 @@ facet_terminal = 32
 open_science = 512
 
 [benchmark_samples]
-gpqa_diamond = 20
-openai_mmmlu = 30
-terminal_bench = 7
-deep_swe = 7
+gpqa_diamond = "5%"
+openai_mmmlu = "5%"
+terminal_bench = "5%"
+deep_swe = "5%"
 
 [h100]
 parallel = 32

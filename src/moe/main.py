@@ -1,9 +1,10 @@
+import gc
 import time
 from argparse import ArgumentParser
-from datetime import timedelta
 
 import torch
 
+from benchmark import Benchmark
 from moe.a_calibration import Calibration
 from moe.b_replay import measure_neurons
 from moe.c_clustering import find_experts, shuffle_experts
@@ -21,12 +22,12 @@ from moe.utils import (
     log_active_parameters,
     reuse_results,
 )
-from shared import MoeConfig, load_config
+from shared import BenchmarkConfig, MoeConfig, load_config
 from shared.architecture import QWEN
-from utils.log import logger
+from utils.log import log_total_time, logger
 
 
-def main() -> None:
+def main() -> None:  # noqa: PLR0915
     started = time.monotonic()
     parser = ArgumentParser()
     parser.add_argument("--resume", type=Stage, choices=list(Stage), help="last stage to reuse")
@@ -80,10 +81,25 @@ def main() -> None:
     mtp = None
     if config.architecture is QWEN:
         mtp = tune_mtp(model=model, mlps=mlps, samples=train, config=config)
+        log_total_time(started=started, stage="MTP tuning")
     quantize(model=model, mlps=mlps, samples=samples[SampleSplit.VALIDATION])
     evaluator.measure(name="INT4", mlps=mlps)
     export(model=model, mlps=mlps, mtp=mtp, config=config)
-    logger.info("total time: %s", timedelta(seconds=round(time.monotonic() - started)))
+    log_total_time(started=started, stage="export")
+
+    if config.benchmark_samples:
+        del model, evaluator, perfect, routers, mlps, mtp  # vLLM needs their GPU memory
+        gc.collect()
+        torch.cuda.empty_cache()
+        benchmark = load_config(
+            config=BenchmarkConfig,
+            model=f"{config.gpu.value}/{config.data.name}",
+            samples=config.benchmark_samples,
+            draft=config.draft,
+            draft_model=config.draft_model,
+        )
+        Benchmark(config=benchmark).execute()
+        log_total_time(started=started, stage="benchmark")
 
 
 if __name__ == "__main__":

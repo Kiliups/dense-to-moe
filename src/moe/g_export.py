@@ -53,6 +53,7 @@ def quantize(*, model: PreTrainedModel, mlps: nn.ModuleList, samples: list[list[
             tokenizer=AutoTokenizer.from_pretrained(model.name_or_path),
             dataset=DataLoader(windows, batch_size=None),
             recipe=recipe,
+            clear_sparse_session=True,  # it would keep the model on the GPU
         )
         dispatch_model(model)
 
