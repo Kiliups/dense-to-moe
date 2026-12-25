@@ -1,4 +1,4 @@
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator
 from itertools import chain
 
 import torch
@@ -93,17 +93,19 @@ class Evaluator:
         assistant = int(self.assistant.sum())
         other = len(self.assistant) - assistant
         self.caption = f"{assistant:,} assistant tokens and {other:,} other tokens"
-        self.dense = _hidden_states(model=model, samples=samples, description="dense model")
+        self.dense = final_hidden_states(model=model, samples=samples, description="dense model")
         self.results: dict[str, dict[str, list[str]]] = {}  # one value per role
 
     @torch.inference_mode()
-    def measure(self, *, name: str, routers: Sequence[Router | PerfectRouter]) -> None:
+    def measure(self, *, name: str, mlps: Iterable[torch.nn.Module]) -> None:
+        # Only routers on the dense weights have a layer error.
+        routers = [mlp for mlp in mlps if isinstance(mlp, Router | PerfectRouter)]
         for router in routers:
             router.eval()
             router.error = torch.zeros(2, device=router.experts.device)
             router.token_weights = iter(self.roles)
-        with routed_layers(model=self.model, mlps=routers):
-            moe = _hidden_states(model=self.model, samples=self.samples, description=name)
+        with routed_layers(model=self.model, mlps=mlps):
+            moe = final_hidden_states(model=self.model, samples=self.samples, description=name)
 
         errors = torch.cat(
             [
@@ -111,13 +113,13 @@ class Evaluator:
                 for tokens, reference, output in zip(self.samples, self.dense, moe, strict=True)
             ]
         )
-        layers = torch.stack([router.error.cpu() for router in routers])
-        layers /= torch.cat(self.roles).sum(dim=0)
-        metrics = {
-            f"Layer {index}": [f"{error:.1%}" for error in layer]
-            for index, layer in enumerate(layers.tolist())
-        }
-        metrics["Mean layer"] = [f"{error:.1%}" for error in layers.mean(dim=0).tolist()]
+        metrics = {}
+        if routers:
+            layers = torch.stack([router.error.cpu() for router in routers])
+            layers /= torch.cat(self.roles).sum(dim=0)
+            for index, layer in enumerate(layers.tolist()):
+                metrics[f"Layer {index}"] = [f"{error:.1%}" for error in layer]
+            metrics["Mean layer"] = [f"{error:.1%}" for error in layers.mean(dim=0).tolist()]
         kl, ce_change = torch.stack(
             [errors[self.assistant].mean(dim=0), errors[~self.assistant].mean(dim=0)], dim=1
         ).tolist()
@@ -131,15 +133,15 @@ class Evaluator:
             for role in ROLES:
                 header = "\n".join([*step.split(), role])
                 table.add_column(header, justify="right", vertical="bottom")
-        for metric in metrics:
+        for metric in next(iter(self.results.values())):
             if metric in ("Mean layer", "KL divergence"):
                 table.add_section()
-            cells = [result[metric] for result in self.results.values()]
+            cells = [result.get(metric, [""] * len(ROLES)) for result in self.results.values()]
             table.add_row(metric, *chain.from_iterable(cells))
         Console(width=TABLE_WIDTH).print(table)
 
 
-def _hidden_states(
+def final_hidden_states(
     *, model: PreTrainedModel, samples: list[list[int]], description: str
 ) -> list[torch.Tensor]:
     hidden_states = []
@@ -154,7 +156,7 @@ def _hidden_states(
     return hidden_states
 
 
-def _logits(*, model: PreTrainedModel, hidden: torch.Tensor) -> torch.Tensor:
+def compute_logits(*, model: PreTrainedModel, hidden: torch.Tensor) -> torch.Tensor:
     logits = model.lm_head(hidden).float()
     config = model.get_decoder().config
     if cap := getattr(config, "final_logit_softcapping", None):  # Muse Glimmer
@@ -174,8 +176,8 @@ def _token_errors(
     )
     errors = []
     for dense_chunk, moe_chunk, next_tokens in chunks:
-        dense_log = _logits(model=model, hidden=dense_chunk).log_softmax(dim=-1)
-        moe_log = _logits(model=model, hidden=moe_chunk).log_softmax(dim=-1)
+        dense_log = compute_logits(model=model, hidden=dense_chunk).log_softmax(dim=-1)
+        moe_log = compute_logits(model=model, hidden=moe_chunk).log_softmax(dim=-1)
         kl = kl_div(moe_log, dense_log, reduction="none", log_target=True).sum(dim=-1)
         dense_ce = nll_loss(dense_log, next_tokens, reduction="none")
         moe_ce = nll_loss(moe_log, next_tokens, reduction="none")

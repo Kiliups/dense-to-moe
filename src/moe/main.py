@@ -10,6 +10,7 @@ from moe.c_clustering import find_experts, shuffle_experts
 from moe.d_router import create_routers, train_routers
 from moe.e_joint import JointRouter
 from moe.error import Evaluator, create_perfect_routers
+from moe.f_distill import distill
 from moe.utils import (
     STAGE_RESULTS,
     SampleSplit,
@@ -53,7 +54,7 @@ def main() -> None:
         ("Perfect router", experts),
     ):
         perfect = create_perfect_routers(model=model, experts=groups, config=config)
-        evaluator.measure(name=name, routers=perfect)
+        evaluator.measure(name=name, mlps=perfect)
 
     routers = create_routers(model=model, experts=experts, config=config)
     weights = torch.nn.ParameterList(router.weight for router in routers)
@@ -63,14 +64,17 @@ def main() -> None:
     else:
         train_routers(model=model, routers=routers, samples=samples, config=config)
         torch.save(weights.state_dict(), routers_path)
-    evaluator.measure(name="Learned router", routers=routers)
+    evaluator.measure(name="Learned router", mlps=routers)
+
+    mlps = distill(model=model, routers=routers, samples=samples, config=config)
+    evaluator.measure(name="Distilled", mlps=mlps)
 
     # The joint routers start and train like the learned router, so the scores are comparable.
     routers = create_routers(model=model, experts=experts, config=config, kind=JointRouter)
     train_routers(model=model, routers=routers, samples=samples, config=config)
     moved = torch.stack([router.experts.cpu() for router in routers]) != experts
     logger.info("joint training moved %.1f%% of all neurons", 100 * moved.float().mean().item())
-    evaluator.measure(name="Joint groups", routers=routers)
+    evaluator.measure(name="Joint groups", mlps=routers)
     logger.info("total time: %s", timedelta(seconds=round(time.monotonic() - started)))
 
 

@@ -1,6 +1,6 @@
 import math
 import random
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 
 import torch
@@ -112,7 +112,7 @@ class Router(nn.Module):
 
 
 @contextmanager
-def routed_layers(*, model: PreTrainedModel, mlps: Sequence[nn.Module]) -> Iterator[None]:
+def routed_layers(*, model: PreTrainedModel, mlps: Iterable[nn.Module]) -> Iterator[None]:
     layers = model.get_decoder().layers
     original = [layer.mlp for layer in layers]
     try:
