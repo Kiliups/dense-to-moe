@@ -63,4 +63,3 @@ class JointRouter(Router):
         improved = left_gain + right_gain > 0
         self.experts[left[improved, i[improved]]] = there[improved, 0]
         self.experts[right[improved, j[improved]]] = here[improved, 0]
-        self.group_neurons()

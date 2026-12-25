@@ -10,7 +10,7 @@ from torch.nn.functional import linear, pad
 from transformers import PreTrainedModel
 
 from moe.b_replay import CHUNK, replay
-from moe.c_clustering import SHARED_EXPERT, group_members
+from moe.c_clustering import SHARED_EXPERT
 from moe.utils import SampleSplit, weigh_tokens
 from shared import MoeConfig
 from utils import SEED
@@ -42,7 +42,6 @@ class Router(nn.Module):
         weight = gate.new_zeros(config.experts, gate.shape[1], dtype=torch.float32)
         weight.index_add_(0, experts[routed], gate[routed].float())
         self.weight = nn.Parameter(weight / config.expert_width)
-        self.group_neurons()
 
     def route(self, *, hidden: torch.Tensor) -> torch.Tensor:
         logits = linear(hidden.float(), self.weight)
@@ -55,12 +54,6 @@ class Router(nn.Module):
         soft = logits.softmax(-1) * self.active
         return hard + (soft - soft.detach())
 
-    def group_neurons(self) -> None:
-        """Store how much the output weights overlap within each expert."""
-        self.members = group_members(experts=self.experts, count=len(self.weight))
-        output_weights = self.mlp.down_proj.weight.detach().float().T[self.members]
-        self.neuron_overlaps = output_weights @ output_weights.mT
-
     def gate_neurons(self, *, weights: torch.Tensor) -> torch.Tensor:
         # Shared neurons have index -1 and always receive weight one.
         return pad(weights, (0, 1), value=1.0)[..., self.experts]
@@ -69,20 +62,13 @@ class Router(nn.Module):
     def learn(
         self,
         *,
-        activations: torch.Tensor,
-        weights: torch.Tensor,
+        activations: torch.Tensor,  # noqa: ARG002  # used by the joint router
+        weights: torch.Tensor,  # noqa: ARG002  # used by the joint router
         remaining: torch.Tensor,
         loss_scale: torch.Tensor,
     ) -> None:
-        """Teach each score how switching its expert on or off would change the error."""
-        expert_activations = activations[0][:, self.members].float().transpose(0, 1)
-        energies = (expert_activations @ self.neuron_overlaps * expert_activations).sum(-1).T
-        # The gradient alone misses each expert's own energy. With it, active experts learn from
-        # being switched off and the others from joining with weight one.
-        own = torch.where(weights > 0, weights, -1.0).detach() * energies
-        squared_error = remaining.square().sum(-1)
         # Release this layer's graph before replaying the next layer.
-        (loss_scale * (squared_error - (own * weights).sum(-1))).sum().backward()
+        (loss_scale * remaining.square().sum(-1)).sum().backward()
 
     @torch.no_grad()
     def forward(self, hidden: torch.Tensor) -> torch.Tensor:  # noqa: PLR0917
