@@ -96,10 +96,11 @@ def tf32() -> Iterator[None]:
 
 def load_model(*, config: MoeConfig) -> PreTrainedModel:
     os.environ["PYTORCH_ALLOC_CONF"] = "expandable_segments:True"
-    # cuDNN attention allocates memory outside PyTorch's allocator as the cache grows.
-    torch.backends.cuda.enable_cudnn_sdp(False)  # noqa: FBT003
     return config.architecture.auto_class.from_pretrained(
-        config.model, dtype=torch.bfloat16, device_map="auto"
+        config.model,
+        dtype=torch.bfloat16,
+        device_map="auto",
+        attn_implementation="flash_attention_2",
     ).eval()
 
 

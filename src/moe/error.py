@@ -1,3 +1,4 @@
+import time
 from collections.abc import Iterable, Iterator
 from itertools import chain
 
@@ -12,7 +13,7 @@ from moe.c_clustering import SHARED_EXPERT, group_members
 from moe.d_router import Router, mlp_activations, routed_layers
 from moe.utils import Mlp, dense_mlps, mark_assistant_tokens, tf32
 from shared import MoeConfig
-from utils.log import terminal_progress
+from utils.log import LOG_TIME_FORMAT, terminal_progress
 
 ROLES = ("assistant", "other")
 TABLE_WIDTH = 140  # fits every step, so narrow terminals do not cut off the logged table
@@ -126,7 +127,8 @@ class Evaluator:
         metrics["CE change"] = [f"{value:.4f}" for value in ce_change]
         self.results[name] = metrics
 
-        table = Table(title="Error relative to the dense model", caption=self.caption)
+        title = f"{time.strftime(LOG_TIME_FORMAT)} Error relative to the dense model"
+        table = Table(title=title, caption=self.caption)
         table.add_column("Metric", no_wrap=True, vertical="bottom")
         for step in self.results:
             for role in ROLES:

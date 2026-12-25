@@ -26,7 +26,7 @@ def tidy_inspect_output() -> None:
 
 
 def print_config(*, config: object) -> None:
-    table = Table("Key", "Value", title="Config")
+    table = Table("Key", "Value", title=f"{time.strftime(LOG_TIME_FORMAT)} Config")
     for key, value in vars(config).items():
         table.add_row(key, str(value.value if isinstance(value, Enum) else value))
     Console().print(table)
@@ -36,7 +36,8 @@ def report(*, logs: list[EvalLog], skipped: list[str], path: Path) -> bool:
     results = [_summarize(log=log) for log in logs]
     results += [{"task": task, "status": "skipped"} for task in skipped]
     path.write_text(json.dumps(results, indent=2))
-    table = Table("Task", "Status", "Samples", "Scores", "Tokens", title="Results")
+    title = f"{time.strftime(LOG_TIME_FORMAT)} Results"
+    table = Table("Task", "Status", "Samples", "Scores", "Tokens", title=title)
     for result in results:
         table.add_row(
             result["task"],
