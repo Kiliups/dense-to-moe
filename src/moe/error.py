@@ -1,4 +1,5 @@
 from collections.abc import Iterator, Sequence
+from itertools import chain
 
 import torch
 from rich.console import Console
@@ -12,6 +13,9 @@ from moe.d_router import Router, mlp_activations, routed_layers
 from moe.utils import mark_assistant_tokens
 from shared import MoeConfig
 from utils.log import terminal_progress
+
+ROLES = ("assistant", "other")
+TABLE_WIDTH = 140  # fits every step, so narrow terminals do not cut off the logged table
 
 
 class PerfectRouter(torch.nn.Module):
@@ -86,10 +90,11 @@ class Evaluator:
             for written in marks
             for chunk in written.roll(-1).split(CHUNK)
         ]
-        count = self.assistant.sum().item()
-        self.caption = f"{len(self.assistant):,} tokens including {count:,} assistant tokens"
+        assistant = int(self.assistant.sum())
+        other = len(self.assistant) - assistant
+        self.caption = f"{assistant:,} assistant tokens and {other:,} other tokens"
         self.dense = _hidden_states(model=model, samples=samples, description="dense model")
-        self.results: dict[str, dict[str, str]] = {}
+        self.results: dict[str, dict[str, list[str]]] = {}  # one value per role
 
     @torch.inference_mode()
     def measure(self, *, name: str, routers: Sequence[Router | PerfectRouter]) -> None:
@@ -107,30 +112,31 @@ class Evaluator:
             ]
         )
         layers = torch.stack([router.error.cpu() for router in routers])
-        counts = torch.cat(self.roles).sum(dim=0)
-        metrics = {}
-        for index, (assistant, other) in enumerate((layers / counts).tolist()):
-            metrics[f"Layer {index} (assistant)"] = f"{assistant:.1%}"
-            metrics[f"Layer {index} (other)"] = f"{other:.1%}"
-        metrics["Mean layer (all)"] = f"{layers.sum(dim=1).mean() / counts.sum():.1%}"
-        assistant, other = (layers / counts).mean(dim=0).tolist()
-        metrics["Mean layer (assistant)"] = f"{assistant:.1%}"
-        metrics["Mean layer (other)"] = f"{other:.1%}"
-        for label, rows in (("all", errors), ("assistant", errors[self.assistant])):
-            kl, ce_error = rows.mean(dim=0).tolist()
-            metrics[f"KL divergence ({label})"] = f"{kl:.4f}"
-            metrics[f"CE change ({label})"] = f"{ce_error:.4f}"
+        layers /= torch.cat(self.roles).sum(dim=0)
+        metrics = {
+            f"Layer {index}": [f"{error:.1%}" for error in layer]
+            for index, layer in enumerate(layers.tolist())
+        }
+        metrics["Mean layer"] = [f"{error:.1%}" for error in layers.mean(dim=0).tolist()]
+        kl, ce_change = torch.stack(
+            [errors[self.assistant].mean(dim=0), errors[~self.assistant].mean(dim=0)], dim=1
+        ).tolist()
+        metrics["KL divergence"] = [f"{value:.4f}" for value in kl]
+        metrics["CE change"] = [f"{value:.4f}" for value in ce_change]
         self.results[name] = metrics
 
         table = Table(title="Error relative to the dense model", caption=self.caption)
-        table.add_column("Metric", no_wrap=True)
-        for router_name in self.results:
-            table.add_column(router_name, justify="right")
+        table.add_column("Metric", no_wrap=True, vertical="bottom")
+        for step in self.results:
+            for role in ROLES:
+                header = "\n".join([*step.split(), role])
+                table.add_column(header, justify="right", vertical="bottom")
         for metric in metrics:
-            if metric in ("Mean layer (all)", "KL divergence (all)"):
+            if metric in ("Mean layer", "KL divergence"):
                 table.add_section()
-            table.add_row(metric, *(result[metric] for result in self.results.values()))
-        Console().print(table)
+            cells = [result[metric] for result in self.results.values()]
+            table.add_row(metric, *chain.from_iterable(cells))
+        Console(width=TABLE_WIDTH).print(table)
 
 
 def _hidden_states(

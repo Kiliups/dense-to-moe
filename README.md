@@ -44,7 +44,7 @@ Settings live in `config/moe.toml` and `config/benchmark.toml`. Tables like `[h1
 
 ## Output
 
-Each run writes to `logs/<model>/moe/<gpu>/<run>` or `logs/<model>/benchmark/<gpu>/<run>` in the storage directory. You find the console and vLLM output there, the Inspect logs, the scores in `results.json` and the logit error after each conversion step in `moe.json`, for all tokens and for the assistant's tokens alone. The exported checkpoint goes to `data/moe/<gpu>/<run>/model`.
+Each run writes to `logs/<model>/moe/<gpu>/<run>` or `logs/<model>/benchmark/<gpu>/<run>` in the storage directory. You find the console and vLLM output there, the Inspect logs, the scores in `results.json` and the logit error after each conversion step in `moe.json`, for assistant tokens and other tokens separately. The exported checkpoint goes to `data/moe/<gpu>/<run>/model`.
 
 ## Development
 
