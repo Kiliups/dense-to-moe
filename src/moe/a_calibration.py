@@ -26,8 +26,12 @@ class Calibration(TaskRunner[MoeConfig]):
         }
 
     def _tasks(self) -> list[Phase]:
+        science = Phase(tasks=[self._open_science])
+        samples = self._config.samples
+        if isinstance(samples, dict) and samples.keys() == {"open_science"}:
+            return [science]
         return [
-            Phase(tasks=[self._open_science]),
+            science,
             Phase(
                 tasks=[self._swe_rebench, self._facet_terminal],
                 overrides={"parallel": self._config.agent_parallel},
