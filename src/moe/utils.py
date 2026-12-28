@@ -32,6 +32,7 @@ class Stage(StrEnum):
     CALIBRATION = "calibration"
     EXPERTS = "experts"
     ROUTERS = "routers"
+    EXPORT = "export"
 
 
 class SampleSplit(Enum):
@@ -61,6 +62,21 @@ def reuse_results(*, log: Path, stage: Stage) -> None:
     latest = max(runs, key=lambda run: run.name)
     logger.info("reusing results from %s", latest)
     subprocess.run(["cp", "-al", *(latest / name for name in names), log], check=True)  # noqa: S607
+
+
+def latest_export(*, config: MoeConfig) -> str:
+    # The export adds the experts to its config last, so they mark a complete one.
+    runs = [
+        run.name
+        for run in config.log.parent.iterdir()
+        if (path := config.data.with_name(run.name) / "model" / "config.json").exists()
+        and "num_experts" in path.read_text()
+    ]
+    if not runs:
+        raise ValueError("No exported model to resume from")
+    latest = max(runs)
+    logger.info("reusing the export of %s", latest)
+    return latest
 
 
 def _calibration_succeeded(*, run: Path) -> bool:

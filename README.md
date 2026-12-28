@@ -30,6 +30,7 @@ make moe                             # convert the model
 make moe ARGS="--resume calibration" # reuse the latest calibration
 make moe ARGS="--resume experts"     # also reuse its experts
 make moe ARGS="--resume routers"     # also reuse its routers
+make moe ARGS="--resume export"      # only benchmark the latest exported model
 make benchmark                       # benchmark the model in config/benchmark.toml
 make run                             # open a shell in the container
 make logs h100 /remote/storage       # copy a server's logs to ./logs

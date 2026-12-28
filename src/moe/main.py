@@ -1,6 +1,7 @@
-import gc
 import time
 from argparse import ArgumentParser
+from concurrent.futures import ProcessPoolExecutor
+from multiprocessing import get_context
 
 import torch
 
@@ -17,6 +18,7 @@ from moe.utils import (
     STAGE_RESULTS,
     SampleSplit,
     Stage,
+    latest_export,
     load_model,
     load_samples,
     log_active_parameters,
@@ -24,10 +26,10 @@ from moe.utils import (
 )
 from shared import BenchmarkConfig, MoeConfig, load_config
 from shared.architecture import QWEN
-from utils.log import log_total_time, logger
+from utils.log import log_to, log_total_time, logger
 
 
-def main() -> None:  # noqa: PLR0915
+def main() -> None:
     started = time.monotonic()
     parser = ArgumentParser()
     parser.add_argument("--resume", type=Stage, choices=list(Stage), help="last stage to reuse")
@@ -35,6 +37,29 @@ def main() -> None:  # noqa: PLR0915
 
     config = load_config(config=MoeConfig)
     log_active_parameters(config=config)
+    if resume == Stage.EXPORT:
+        run = latest_export(config=config)
+    else:
+        run = config.data.name
+        # Exit the conversion process to release its entire CUDA context before vLLM starts.
+        with ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn")) as pool:
+            pool.submit(_convert, config=config, started=started, resume=resume).result()
+
+    if not config.benchmark_samples:
+        return
+    benchmark = load_config(
+        config=BenchmarkConfig,
+        model=f"{config.gpu.value}/{run}",
+        samples=config.benchmark_samples,
+        draft=config.draft,
+        draft_model=config.draft_model,
+    )
+    Benchmark(config=benchmark).execute()
+    log_total_time(started=started, stage="benchmark")
+
+
+def _convert(*, config: MoeConfig, started: float, resume: Stage | None) -> None:
+    log_to(path=config.log / "console.log")
     if resume:
         reuse_results(log=config.log, stage=resume)
     else:
@@ -89,20 +114,6 @@ def main() -> None:  # noqa: PLR0915
     evaluator.measure(name="INT4", mlps=mlps)
     export(model=model, mlps=mlps, mtp=mtp, config=config)
     log_total_time(started=started, stage="export")
-
-    if config.benchmark_samples:
-        del model, evaluator, perfect, routers, mlps, mtp  # vLLM needs their GPU memory
-        gc.collect()
-        torch.cuda.empty_cache()
-        benchmark = load_config(
-            config=BenchmarkConfig,
-            model=f"{config.gpu.value}/{config.data.name}",
-            samples=config.benchmark_samples,
-            draft=config.draft,
-            draft_model=config.draft_model,
-        )
-        Benchmark(config=benchmark).execute()
-        log_total_time(started=started, stage="benchmark")
 
 
 if __name__ == "__main__":
