@@ -24,8 +24,6 @@ RANK = 256
 BATCH = 4  # chunks per step, from different conversations
 LOGIT_CHUNK = 512  # the logits of a whole chunk take too much memory
 LEARNING_RATE = 1e-4
-KL_WEIGHT = 2.0
-CE_WEIGHT = 1.0
 
 
 class LoraLinear(nn.Module):
@@ -141,7 +139,8 @@ def distill(
             replays = (_replay(model=model, conversation=conversation) for conversation in train)
             losses = progress.track(_take_turns(replays=replays), chunks, description=description)
             for chunk, (kl, ce) in enumerate(losses, start=1):
-                ((KL_WEIGHT * kl + CE_WEIGHT * ce) / (BATCH * CHUNK)).backward()
+                loss = config.kl_weight * kl + config.ce_weight * ce
+                (loss / (BATCH * CHUNK)).backward()
                 if chunk % BATCH == 0 or chunk == chunks:
                     nn.utils.clip_grad_norm_(weights.values(), max_norm=1.0)
                     optimizer.step()

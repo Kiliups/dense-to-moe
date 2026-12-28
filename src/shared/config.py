@@ -67,6 +67,8 @@ class MoeConfig(TaskConfig):
     joint_routers: bool
     assignment_freeze_fraction: float = 0.1
     distill_epochs: int
+    kl_weight: float  # distillation loss on the dense logits
+    ce_weight: float  # distillation loss on the tokens the assistant wrote
     benchmark_samples: dict[str, str | int] | None = None  # per task, after the INT4 export
 
     def __post_init__(self) -> None:

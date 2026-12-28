@@ -5,11 +5,13 @@ min_p = 0.0
 
 [training]
 train_tokens = 4_194_304
-assistant_weight = 1.5
+assistant_weight = 2.0
 joint_routers = true
 assignment_freeze_fraction = 0.1
 router_epochs = 2
 distill_epochs = 2
+kl_weight = 1.5
+ce_weight = 1.0
 
 [models.qwen-27b]
 model = "Qwen/Qwen3.8-27B"
