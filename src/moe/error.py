@@ -11,12 +11,12 @@ from transformers import PreTrainedModel
 from moe.b_replay import CHUNK, replay
 from moe.c_clustering import SHARED_EXPERT, group_members
 from moe.d_router import BATCH_SIZE, Router, mlp_activations, routed_layers
-from moe.utils import Mlp, dense_mlps, mark_assistant_tokens
+from moe.utils import Mlp, dense_mlps, mark_assistant_tokens, tf32
 from shared import MoeConfig
 from utils.log import LOG_TIME_FORMAT, terminal_progress
 
 ROLES = ("assistant", "other")
-TABLE_WIDTH = 140  # fits every step, so narrow terminals do not cut off the logged table
+TABLE_WIDTH = 190  # fits every step, so narrow terminals do not cut off the logged table
 
 
 class PerfectRouter(torch.nn.Module):
@@ -84,6 +84,48 @@ def create_perfect_routers(
     ]
 
 
+class UnrestrictedNeurons(PerfectRouter):
+    """Approximate the dense output with the same number of neurons from any expert."""
+
+    def forward(self, hidden: torch.Tensor) -> torch.Tensor:  # noqa: PLR0917
+        projection = self.mlp.down_proj
+        activations = mlp_activations(mlp=self.mlp, hidden=hidden)
+        dense = projection(activations)
+        chosen = self._choose_neurons(activations=activations[0].float())
+        moe = linear(activations * chosen, projection.weight)
+        errors = (dense - moe).float().norm(dim=-1) / dense.float().norm(dim=-1)
+        self.error += errors[0] @ next(self.token_weights).to(errors.device)
+        return moe
+
+    @tf32()
+    def _choose_neurons(self, *, activations: torch.Tensor) -> torch.Tensor:
+        weight = self.mlp.down_proj.weight.float()
+        half_energies = (activations * weight.norm(dim=0)).square() / 2
+        idle = self.members[self.active_experts :].numel()
+        chosen = torch.ones_like(activations, dtype=torch.bool)
+        chosen.scatter_(1, half_energies.topk(idle, largest=False).indices, 0)
+        remaining = linear(activations * ~chosen, weight)
+        for _ in range(8):
+            groups = torch.randperm(len(self.experts), device=weight.device)
+            # Swap one pair in each of 8 groups. Many swaps at once overshoot, as they are similar.
+            for neurons in groups.view(-1, self.members.shape[1]).split(8):
+                active, outputs = chosen[:, neurons], activations[:, neurons]
+                weights, energies = weight[:, neurons], half_energies[:, neurons]
+                overlaps = outputs * torch.einsum("th,hgn->tgn", remaining, weights)
+                removal = (
+                    (energies + overlaps).masked_fill(~active, torch.inf).min(-1, keepdim=True)
+                )
+                addition = (
+                    (energies - overlaps).masked_fill(active, torch.inf).min(-1, keepdim=True)
+                )
+                swap = (removal.values + addition.values < 0).float()
+                change = torch.zeros_like(outputs).scatter_(-1, addition.indices, swap)
+                change.scatter_(-1, removal.indices, -swap)
+                remaining -= torch.einsum("tgn,hgn->th", outputs * change, weights)
+                chosen[:, neurons] = active ^ change.bool()
+        return chosen
+
+
 class Evaluator:
     @torch.inference_mode()
     def __init__(
@@ -149,6 +191,17 @@ class Evaluator:
             cells = [result.get(metric, [""] * len(ROLES)) for result in self.results.values()]
             table.add_row(metric, *chain.from_iterable(cells))
         Console(width=TABLE_WIDTH).print(table)
+
+
+def measure_unrestricted(
+    *, evaluator: Evaluator, perfect: list[PerfectRouter], config: MoeConfig
+) -> None:
+    """Estimate the lowest error that the active neurons allow without experts."""
+    unrestricted = [
+        UnrestrictedNeurons(mlp=router.mlp, experts=router.experts, config=config)
+        for router in perfect
+    ]
+    evaluator.measure(name="Unrestricted neurons", mlps=unrestricted)
 
 
 def final_hidden_states(

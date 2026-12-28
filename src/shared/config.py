@@ -65,8 +65,13 @@ class MoeConfig(TaskConfig):
     assistant_weight: float  # relative to prompt and tool output tokens
     router_epochs: int
     joint_routers: bool
+    assignment_freeze_fraction: float = 0.1
     distill_epochs: int
     benchmark_samples: dict[str, str | int] | None = None  # per task, after the INT4 export
+
+    def __post_init__(self) -> None:
+        if not 0 <= self.assignment_freeze_fraction <= 1:
+            raise ValueError("assignment_freeze_fraction must be between 0 and 1")
 
 
 def load_config[T: Config](*, config: type[T], **overrides: Any) -> T:  # noqa: ANN401
@@ -77,6 +82,7 @@ def load_config[T: Config](*, config: type[T], **overrides: Any) -> T:  # noqa: 
     if gpu.value not in values:
         raise ValueError(f"{name}.toml has no [{gpu.value}] settings")
     shared = {key: value for key, value in values.items() if key not in {g.value for g in GPU}}
+    shared |= shared.pop("training", {})
     if models := shared.pop("models", None):
         shared |= models[shared["model"]]
     values = {**shared, **values[gpu.value], **overrides}

@@ -10,7 +10,7 @@ from moe.b_replay import cluster_neurons
 from moe.c_clustering import shuffle_experts
 from moe.d_router import JointRouter, Router, create_routers, train_routers
 from moe.e_distill import distill
-from moe.error import Evaluator, create_perfect_routers
+from moe.error import Evaluator, create_perfect_routers, measure_unrestricted
 from moe.f_mtp import tune_mtp
 from moe.g_export import export, quantize
 from moe.utils import (
@@ -56,6 +56,7 @@ def main() -> None:  # noqa: PLR0915
     ):
         perfect = create_perfect_routers(model=model, experts=groups, config=config)
         evaluator.measure(name=name, mlps=perfect)
+    measure_unrestricted(evaluator=evaluator, perfect=perfect, config=config)
 
     kind = JointRouter if config.joint_routers else Router
     routers = create_routers(model=model, experts=experts, config=config, kind=kind)
@@ -68,9 +69,13 @@ def main() -> None:  # noqa: PLR0915
         train_routers(model=model, routers=routers, samples=samples, config=config)
         states = [{"weight": router.weight, "experts": router.experts} for router in routers]
         torch.save(states, routers_path)
+    final_experts = torch.stack([router.experts.cpu() for router in routers])
+    moved = final_experts != experts
     if config.joint_routers:
-        moved = torch.stack([router.experts.cpu() for router in routers]) != experts
         logger.info("joint training moved %.1f%% of all neurons", 100 * moved.float().mean().item())
+    if moved.any():
+        perfect = create_perfect_routers(model=model, experts=final_experts, config=config)
+        evaluator.measure(name="Perfect router final clusters", mlps=perfect)
     evaluator.measure(name="Learned router", mlps=routers)
 
     mlps = distill(model=model, routers=routers, samples=samples, config=config)

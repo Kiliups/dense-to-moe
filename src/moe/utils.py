@@ -45,7 +45,7 @@ STAGE_RESULTS = {
     Stage.EXPERTS: "clusters.pt",
     Stage.ROUTERS: "routers.pt",
 }
-SPLIT_PERCENT = {SampleSplit.TRAIN: 70, SampleSplit.VALIDATION: 10, SampleSplit.TEST: 20}
+SPLIT_PERCENT = {SampleSplit.TRAIN: 80, SampleSplit.VALIDATION: 10, SampleSplit.TEST: 10}
 
 
 def reuse_results(*, log: Path, stage: Stage) -> None:

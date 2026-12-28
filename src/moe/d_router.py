@@ -34,13 +34,14 @@ class Router(nn.Module):
     error: torch.Tensor
     optimizer: torch.optim.Optimizer
     schedule: torch.optim.lr_scheduler.LRScheduler
+    last_swap_step: int  # used by the joint router
 
     def __init__(self, *, mlp: Mlp, experts: torch.Tensor, config: MoeConfig) -> None:
         super().__init__()
         self.mlp = mlp
         self.active = config.active_experts
         gate = mlp.gate_proj.weight.detach()
-        experts = experts.to(gate.device)
+        experts = experts.to(gate.device, copy=True)
         self.register_buffer("experts", experts)
         self.register_buffer("error", torch.zeros((), device=gate.device))
         self.token_weights: Iterator[torch.Tensor] = iter(())
@@ -144,6 +145,8 @@ class JointRouter(Router):
             overlaps=overlaps,
             loss_scale=loss_scale,
         )
+        if self.steps >= self.last_swap_step:
+            return
         # Add up how each neuron would change the loss in each expert, compared to being off.
         energies = activations[0].float().square() * self.weight_energy
         # Without the neuron, the remaining error would also contain its current output.
@@ -208,6 +211,7 @@ def train_routers(
     train = samples[SampleSplit.TRAIN]
     steps = config.router_epochs * sum(math.ceil(len(tokens) / BATCH_SIZE) for tokens in train)
     for router in routers:
+        router.last_swap_step = steps - math.ceil(steps * config.assignment_freeze_fraction)
         router.optimizer = torch.optim.AdamW(
             [router.weight], lr=LEARNING_RATE, weight_decay=WEIGHT_DECAY, fused=True
         )

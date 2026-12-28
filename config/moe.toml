@@ -3,18 +3,19 @@ context = 163840
 kv = "fp8_e4m3"
 min_p = 0.0
 
+[training]
 train_tokens = 4_194_304
-assistant_weight = 2.0
-
+assistant_weight = 1.5
 joint_routers = true
+assignment_freeze_fraction = 0.1
 router_epochs = 2
-distill_epochs = 4
+distill_epochs = 2
 
 [models.qwen-27b]
 model = "Qwen/Qwen3.8-27B"
-experts = 208
+experts = 240
 expert_width = 64
-active_experts = 12
+active_experts = 32
 draft = 3
 
 [models.qwen-9b]
